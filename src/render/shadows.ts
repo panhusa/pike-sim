@@ -17,8 +17,8 @@ export interface ShadowSpot {
   strength: number;
 }
 
-/** Instance budget: prey (up to 600 per species, most culled by the fog) plus pikes, logs and the boat. */
-export const MAX_SHADOWS = 1200;
+/** Instance budget: prey (up to 600 per species, most culled by the fog) plus pikes, logs, plant patches and the boat. */
+export const MAX_SHADOWS = 3000;
 /** A fish this far above the bed (m) casts no visible shadow: the water scatters the light before it lands. */
 export const SHADOW_REACH_M = 5;
 /** The boat sits on the surface, so its shadow reaches further before the water swallows it. */
@@ -26,7 +26,11 @@ export const BOAT_SHADOW_REACH_M = 8;
 /** Fish shorter than this (cm) cast none (larvae are too small to see one). */
 export const MIN_SHADOW_CM = 3;
 /** Darkest a shadow gets (opacity) at noon with the caster on the bed. */
-const PEAK = 0.6;
+const PEAK = 0.7;
+/** Share of the water's absorption applied to a decal's opacity: a shadow lies on the bed, so murk should not erase it as fast as it fogs a fish. */
+const FADE = 0.6;
+/** Darkest a plant patch gets: dappled, never as dark as a body. */
+const PLANT_PEAK = 0.3;
 /** Lift above the bed so the decal does not z-fight with the terrain. */
 const LIFT = 0.04;
 
@@ -63,6 +67,20 @@ export function logShadows(world: World): ShadowSpot[] {
   return out;
 }
 
+/** Shadows of reed beds and weed patches on the bed below them: fixed, round and soft, stronger for taller stands. */
+export function plantShadows(world: World): ShadowSpot[] {
+  const out: ShadowSpot[] = [];
+  for (const r of world.reeds) {
+    const bed = world.bottomY(r.x, r.z);
+    out.push({ x: r.x, z: r.z, y: bed + LIFT, yaw: 0, len: r.radius * 2.2, wid: r.radius * 2.2, strength: PLANT_PEAK * Math.min(1, 0.5 + r.height / 2) });
+  }
+  for (const wd of world.weeds) {
+    const bed = world.bottomY(wd.x, wd.z);
+    out.push({ x: wd.x, z: wd.z, y: bed + LIFT, yaw: 0, len: wd.radius * 2, wid: wd.radius * 2, strength: PLANT_PEAK * Math.min(1, wd.height / 1.2) });
+  }
+  return out;
+}
+
 /** The angler's boat on the surface above the bed: a big, very soft shadow, visible only in the shallows. */
 export function boatShadow(world: World, x: number, z: number, yaw: number, light: number): ShadowSpot | null {
   const bed = world.bottomY(x, z);
@@ -73,14 +91,14 @@ export function boatShadow(world: World, x: number, z: number, yaw: number, ligh
 }
 
 /** Radial falloff texture (alpha in the green channel, which is what alphaMap reads): solid core, soft edge. */
-function falloffTexture(): THREE.DataTexture {
+function falloffTexture(crisp: boolean): THREE.DataTexture {
   const n = 64;
   const data = new Uint8Array(n * n * 4);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const r = Math.hypot((i + 0.5) / n - 0.5, (j + 0.5) / n - 0.5) * 2; // 0 centre .. 1 edge
       const t = Math.min(1, Math.max(0, (1 - r) / 0.85));
-      const a = t * t * (3 - 2 * t);
+      const a = crisp ? (r < 0.9 ? 1 : 0) : t * t * (3 - 2 * t);
       const k = (j * n + i) * 4;
       data[k] = data[k + 1] = data[k + 2] = Math.round(a * 255);
       data[k + 3] = 255;
@@ -98,8 +116,8 @@ export interface Shadows {
 }
 
 /**
- * Soft shadows on the lakebed under every fish, the sunken logs and the angler's boat: instanced flat quads
- * with a radial falloff, darkening the bed (fading out with the water's absorption). High quality only;
+ * Soft shadows on the lakebed under every fish, the sunken logs, reed and weed patches and the angler's boat: instanced flat quads
+ * with a radial falloff, darkening the bed (fading out with the water's absorption; crisp-edged in the stylised look). High quality only;
  * Low builds nothing. The sun is treated as straight overhead, so a shadow sits directly below its caster.
  */
 export function buildShadows(ctx: RenderCtx): Shadows {
@@ -110,7 +128,7 @@ export function buildShadows(ctx: RenderCtx): Shadows {
   const strengths = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHADOWS), 1);
   strengths.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute("aStrength", strengths);
-  const tex = falloffTexture();
+  const tex = falloffTexture(ctx.gfx.style === "stylised");
   const mat = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   // The decal is not fogged toward the water colour like lit objects (a black decal would turn pale in murk); its
   // opacity fades with the same absorption instead, so a distant shadow melts into the bed.
@@ -122,7 +140,7 @@ export function buildShadows(ctx: RenderCtx): Shadows {
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvShadowStrength = aStrength;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying float vShadowStrength;\nvarying vec3 vShadowWorld;\nuniform float uWaterDensity;")
-      .replace("#include <alphamap_fragment>", "#include <alphamap_fragment>\ndiffuseColor.a *= vShadowStrength * exp(-uWaterDensity * length(vShadowWorld - cameraPosition));");
+      .replace("#include <alphamap_fragment>", `#include <alphamap_fragment>\ndiffuseColor.a *= vShadowStrength * exp(-${FADE.toFixed(2)} * uWaterDensity * length(vShadowWorld - cameraPosition));`);
   };
   mat.customProgramCacheKey = () => "shadow-decal";
   const mesh = new THREE.InstancedMesh(geo, mat, MAX_SHADOWS);
@@ -131,7 +149,7 @@ export function buildShadows(ctx: RenderCtx): Shadows {
   mesh.count = 0;
   ctx.scene.add(mesh);
 
-  const logs = logShadows(world);
+  const statics = [...logShadows(world), ...plantShadows(world)];
   const tmp = new THREE.Object3D();
   let n = 0;
   const put = (s: ShadowSpot, scale = 1): void => {
@@ -150,7 +168,7 @@ export function buildShadows(ctx: RenderCtx): Shadows {
     update(env, view) {
       n = 0;
       const light = env.light;
-      for (const l of logs) if (l.strength * light >= 0.01 && near(l.x, l.z, view)) put(l, light);
+      for (const l of statics) if (l.strength * light >= 0.01 && near(l.x, l.z, view)) put(l, light);
       for (const pk of ctx.sim.pikes) {
         if (!pk.alive || !near(pk.pos.x, pk.pos.z, view)) continue;
         const s = fishShadow(world, pk.pos, pk.yaw, pk.lengthCm, light);

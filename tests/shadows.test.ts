@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, fishShadow, logShadows, shadowStrength } from "../src/render/shadows";
+import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, plantShadows, fishShadow, logShadows, shadowStrength } from "../src/render/shadows";
 import { createWaterUniforms } from "../src/render/water";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import type { GfxSettings } from "../src/render/gfxSettings";
@@ -94,6 +94,20 @@ describe("log and boat shadows", () => {
   });
 });
 
+describe("plantShadows", () => {
+  const { sim } = makeCtx("high");
+  it("one round, soft patch per reed bed and weed bed, lighter than a body", () => {
+    const w = sim.world;
+    const spots = plantShadows(w);
+    expect(spots.length).toBe(w.reeds.length + w.weeds.length);
+    for (const s of spots) {
+      expect(s.len).toBe(s.wid);
+      expect(s.strength).toBeGreaterThan(0);
+      expect(s.strength).toBeLessThanOrEqual(0.3);
+    }
+  });
+});
+
 describe("buildShadows", () => {
   const env = { light: 1 };
   it("builds nothing on Low", () => {
@@ -111,11 +125,19 @@ describe("buildShadows", () => {
     sh.update(env);
     expect(mesh.count).toBeGreaterThan(0);
     expect(mesh.count).toBeLessThanOrEqual(MAX_SHADOWS);
-    expect(mesh.count).toBeGreaterThanOrEqual(sim.world.logs.length);
+    expect(mesh.count).toBeGreaterThanOrEqual(sim.world.logs.length + sim.world.reeds.length);
     sh.update({ light: 0 });
     expect(mesh.count).toBe(0); // no light, no shadows
     sh.dispose();
     expect(ctx.scene.getObjectByName("bed shadows")).toBeUndefined();
+  });
+  it("builds in the stylised look too", () => {
+    const { ctx } = makeCtx("high");
+    ctx.gfx = { ...ctx.gfx, style: "stylised" };
+    const sh = buildShadows(ctx);
+    sh.update(env);
+    expect((ctx.scene.getObjectByName("bed shadows") as THREE.InstancedMesh).count).toBeGreaterThan(0);
+    sh.dispose();
   });
   it("culls casters beyond the view radius", () => {
     const { ctx } = makeCtx("high");

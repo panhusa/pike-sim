@@ -109,6 +109,11 @@ export class PikeScene {
     this.ctx.gfx = s;
     if (qualityChanged) this.renderer.setPixelRatio(pixelRatioFor(s.quality, window.devicePixelRatio));
     if (qualityChanged || styleChanged) this.buildPostChain();
+    if (styleChanged && !qualityChanged) {
+      this.shadows.dispose();
+      this.shadows = buildShadows(this.ctx);
+      this.parts = this.partList();
+    }
     setOutlinesVisible(this.camera, s.style === "stylised");
     if (!qualityChanged) return;
     // Quality sets plant, stone/litter and particle density: rebuild them, freeing the old geometry and materials.
