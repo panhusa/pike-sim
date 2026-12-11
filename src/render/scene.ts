@@ -17,6 +17,7 @@ import { fogCullRadius } from "./cull";
 import { setOutlinesVisible } from "./outline";
 import { buildPost, pixelRatioFor, type PostChain } from "./post";
 import { plantFadeScale } from "./shaders/plantFade.glsl";
+import { buildShadows } from "./shadows";
 import { buildShafts, buildWater, createWaterUniforms } from "./water";
 
 type Part = { dispose(): void };
@@ -41,6 +42,7 @@ export class PikeScene {
   private terrain: ReturnType<typeof buildTerrain>;
   private plants: ReturnType<typeof buildPlants>;
   private shafts: ReturnType<typeof buildShafts>;
+  private shadows: ReturnType<typeof buildShadows>;
   private post: PostChain | null = null;
   private parts: Part[];
   private gfx: GfxSettings;
@@ -70,6 +72,7 @@ export class PikeScene {
     this.extras = buildExtras(this.ctx);
     this.above = buildAbove(this.ctx);
     this.shafts = buildShafts(this.ctx);
+    this.shadows = buildShadows(this.ctx);
     this.parts = this.partList();
     this.resize();
     this.buildPostChain();
@@ -82,7 +85,7 @@ export class PikeScene {
   }
 
   private partList(): Part[] {
-    return [this.terrain, this.plants, this.water, this.fish, this.particles, this.extras, this.above, this.shafts];
+    return [this.terrain, this.plants, this.water, this.fish, this.particles, this.extras, this.above, this.shafts, this.shadows];
   }
 
   /** High quality renders through the post chain; low renders straight to the canvas. */
@@ -106,6 +109,11 @@ export class PikeScene {
     this.ctx.gfx = s;
     if (qualityChanged) this.renderer.setPixelRatio(pixelRatioFor(s.quality, window.devicePixelRatio));
     if (qualityChanged || styleChanged) this.buildPostChain();
+    if (styleChanged && !qualityChanged) {
+      this.shadows.dispose();
+      this.shadows = buildShadows(this.ctx);
+      this.parts = this.partList();
+    }
     setOutlinesVisible(this.camera, s.style === "stylised");
     if (!qualityChanged) return;
     // Quality sets plant, stone/litter and particle density: rebuild them, freeing the old geometry and materials.
@@ -117,6 +125,8 @@ export class PikeScene {
     this.particles = buildParticles(this.ctx);
     this.shafts.dispose();
     this.shafts = buildShafts(this.ctx);
+    this.shadows.dispose();
+    this.shadows = buildShadows(this.ctx);
     this.parts = this.partList();
   }
 
@@ -241,6 +251,7 @@ export class PikeScene {
     this.particles.update(timeS, dt, this.rig.position, env);
     this.shafts.update(env, this.rig.position);
     this.extras.update(timeS);
+    this.shadows.update(env, view);
     const inAir = this.rig.position.y > 0;
     this.above.update(timeS, dt, this.rig.position.y);
     const far = inAir ? Math.max(420, landOut(this.ctx.sim.world.size / 2) + 60) : 120;

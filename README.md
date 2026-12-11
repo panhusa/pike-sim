@@ -77,7 +77,8 @@ downloaded models or textures.
 - **Style:** Realistic (murky sunlit water, caustics, Snell's window, light shafts) or Stylised (flat depth bands,
   toon lighting, outlined fish and logs, a more saturated palette). Pick it on the start screen or in the pause menu;
   it applies at once.
-- **Quality:** High adds bloom, light shafts, the colour-grade pass, 4x MSAA, denser plants and more particles. Low
+- **Quality:** High adds bloom, light shafts, the colour-grade pass, 4x MSAA, soft shadows on the lakebed under fish, logs, plant beds
+  and the angler's boat, denser plants and more particles. Low
   draws straight to the screen at pixel ratio 1. Touch devices start on Low. On High, if the first 3 s of play
   average under 40 fps and you never picked a quality, the game drops to Low by itself. Resolution also drops step by
   step on devices that stay slow.
@@ -95,6 +96,7 @@ TypeScript + Three.js + Vite. The simulation (`src/sim`) is headless and separat
 npm install
 npm run dev      # play locally
 npm test         # vitest (the calibration tests take a few minutes)
+npm run test:fast # vitest without calibration (what the deploy workflow runs first)
 npm run build
 ```
 

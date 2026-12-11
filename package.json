@@ -8,6 +8,7 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:fast": "vitest run --exclude tests/calibration.test.ts",
     "calibrate": "CALIBRATE=1 vitest run tests/calibration.test.ts -t \"pooled 15-seed gate\"",
     "headless": "tsx src/sim/headless.ts"
   },
