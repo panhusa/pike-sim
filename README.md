@@ -95,6 +95,7 @@ TypeScript + Three.js + Vite. The simulation (`src/sim`) is headless and separat
 npm install
 npm run dev      # play locally
 npm test         # vitest (the calibration tests take a few minutes)
+npm run test:fast # vitest without calibration (what the deploy workflow runs first)
 npm run build
 ```
 
