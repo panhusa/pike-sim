@@ -272,7 +272,8 @@ with sync_playwright() as pw:
     check("5 death screen shows Start a new life", "Start a new life" in ov, ov[:100].replace("\n", " "))
     shot(page, SHOTS + "pike-death.png")
 
-    # 6. mobile
+    # 6. mobile. Close the desktop page first: two software-GL renderers share the CI runner's two cores and the phone start timed out.
+    ctx.close()
     mctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     mp = mctx.new_page()
     mp.set_default_timeout(180000)
@@ -285,7 +286,7 @@ with sync_playwright() as pw:
     shot(mp, SHOTS + "pike-mobile.png")
     check("6 mobile no horizontal scroll", sw <= 390, f"scrollWidth={sw}")
     mp.get_by_role("button", name="Start a new life").click(timeout=120000)
-    mp.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
+    mp.wait_for_function("window.__pike && window.__pike.sim", timeout=240000)
     mp.wait_for_timeout(1500)
     shot(mp, SHOTS + "pike-mobile-playing.png")
     check("6b touch layer visible", mp.is_visible("#touch .touch-layer") and mp.is_visible("#touch .touch-strike"))
