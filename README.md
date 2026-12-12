@@ -86,7 +86,7 @@ downloaded models or textures.
   seconds of a life do not stutter. Plants and other repeated objects too far away to see through the water are
   not drawn.
 - **Debug HUD:** add `?debug=1` to the URL to see fps, draw calls and the current quality next to the clock
-  (and press `T` to fast-forward time).
+  (press `T` to fast-forward time, `B` to switch the lakebed shadows off and on and compare fps on your GPU).
 
 ## Development
 TypeScript + Three.js + Vite. The simulation (`src/sim`) is headless and separate from rendering

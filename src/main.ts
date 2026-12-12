@@ -71,6 +71,7 @@ async function recStop(): Promise<void> {
 addEventListener("error", (e) => rec.event("error", { message: e.message, at: `${e.filename}:${e.lineno}` }));
 addEventListener("unhandledrejection", (e) => rec.event("error", { message: String(e.reason) }));
 const debug = query.get("debug") === "1";
+let shadowsLabel = "";
 const saveStorage = browserStorage();
 migrateV1(saveStorage);
 /** the save slot of the life being played (set by Continue / Start a new life on the start screen) */
@@ -263,6 +264,7 @@ addEventListener("keydown", (e) => {
     view.rig.zoom = 1;
   }
   if (e.code === "Space") burstQueued = true;
+  if (e.code === "KeyB" && debug && view) shadowsLabel = view.toggleShadows() ? "" : "  ·  shadows off";
   if (e.code === "KeyT" && debug) timeScaleIdx = (timeScaleIdx + 1) % TIME_SCALES.length;
   if (e.code === "Escape") pause();
 });
@@ -429,7 +431,7 @@ function updateHud(s: Simulation, pl: PikeState, restText: string): void {
   const hh = Math.floor(s.env.dayFraction * 24);
   const mm = Math.floor((s.env.dayFraction * 24 - hh) * 60);
   const dbg = debug
-    ? `  ·  ×${TIME_SCALES[timeScaleIdx]}  ·  step ${stepMs.toFixed(2)} ms  ·  ${fpsShown.toFixed(0)} fps  ·  ${view?.drawCalls ?? 0} calls  ·  ${gfx.quality}`
+    ? `  ·  ×${TIME_SCALES[timeScaleIdx]}  ·  step ${stepMs.toFixed(2)} ms  ·  ${fpsShown.toFixed(0)} fps  ·  ${view?.drawCalls ?? 0} calls  ·  ${gfx.quality}${shadowsLabel}`
     : "";
   $("clock").textContent = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}${dbg}`;
   $("env").textContent = `${SEASONS[s.env.season]} · day ${s.env.dayOfYear} · ${s.env.tempC.toFixed(1)} °C · vis ${s.env.visibilityM.toFixed(1)} m`;
