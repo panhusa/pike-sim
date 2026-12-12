@@ -17,6 +17,14 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
+def shot(pg, path):
+    """Screenshots are only evidence for a human; software GL sometimes cannot capture one, which must not fail the run."""
+    try:
+        pg.screenshot(path=path)
+    except Exception as e:
+        print("note: screenshot skipped:", str(e).splitlines()[0])
+
+
 def start_new_life(page):
     page.wait_for_selector("#overlay button", timeout=60000)
     page.get_by_role("button", name="Start a new life").click()
@@ -35,10 +43,10 @@ with sync_playwright() as pw:
     # 1. new life
     page.goto(URL)
     page.wait_for_selector("#overlay button", timeout=60000)
-    page.screenshot(path=SHOTS + "pike-start.png")
+    shot(page, SHOTS + "pike-start.png")
     start_new_life(page)
     page.wait_for_timeout(2000)
-    page.screenshot(path=SHOTS + "pike-playing.png")
+    shot(page, SHOTS + "pike-playing.png")
     check("1 new life starts, no console errors", not errors, "; ".join(errors[:3]))
 
     check("1b #marks exists", page.query_selector("#marks") is not None)
@@ -57,7 +65,7 @@ with sync_playwright() as pw:
     page.wait_for_timeout(500)
     ov = page.inner_text("#overlay")
     check("2a pause screen visible", "Paused" in ov and page.is_visible("#overlay"))
-    page.screenshot(path=SHOTS + "pike-paused.png")
+    shot(page, SHOTS + "pike-paused.png")
     saved = page.evaluate("localStorage.getItem('pike.save.v2.lake.1')")
     check("2b save exists", bool(saved))
 
@@ -67,7 +75,7 @@ with sync_playwright() as pw:
     page.wait_for_selector("#overlay button", timeout=60000)
     txt = page.inner_text("#overlay")
     check("3a continue offered for the saved life", "Continue" in txt and "Lake 1: Larva" in txt, txt[:400].replace("\n", " "))
-    page.screenshot(path=SHOTS + "pike-continue.png")
+    shot(page, SHOTS + "pike-continue.png")
     page.get_by_role("button", name="Continue").click()
     page.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
     after = page.evaluate("__pike.sim.player().lengthCm")
@@ -102,14 +110,14 @@ with sync_playwright() as pw:
     }""")
     page.evaluate("__shot(12, [[2.6, 0.3, 0], [3.0, -0.5, 0.15], [3.4, 0.1, -0.2]], null)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-day-prey.png")
+    shot(page, SHOTS + "pike-day-prey.png")
     # 3c2 perch school next to the player: perch bars, silver roach, red rudd fins, spotted pike (the player, chase camera)
     page.evaluate("__shot(12, [[1.2, -0.45, 0.05, 'perch'], [1.4, -0.15, -0.05, 'perch'], [1.6, 0.15, 0.08, 'perch'], [1.3, 0.45, -0.08, 'roach'], [1.7, 0.75, 0.04, 'roach'], [1.9, -0.8, -0.1, 'rudd'], [1.1, 0.9, 0.12, 'rudd']], 0)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-perch-school.png")
+    shot(page, SHOTS + "pike-perch-school.png")
     page.evaluate("__shot(12, [[0.55, -0.12, 0, 'perch'], [0.75, 0.2, 0.04, 'roach']], 0)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-fins-close.png")
+    shot(page, SHOTS + "pike-fins-close.png")
     # 3c3 rival pike alive beside the player (tint check): revive one rival, hold it broadside at chase range, then kill it again
     riv = page.evaluate("""() => {
       const s = __pike.sim, pl = s.player(), v = __pike.view;
@@ -129,16 +137,16 @@ with sync_playwright() as pw:
     }""")
     check("3c3 a rival pike exists for the tint shot", riv is not None, str(riv))
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-rival.png")
+    shot(page, SHOTS + "pike-rival.png")
     page.evaluate("window.__rivalOff && window.__rivalOff()")
     page.evaluate("__shot(0.5, [[1.0, 0.2, 0], [1.4, -0.35, 0.1]], null)")
     page.wait_for_timeout(5000)
     night_light = page.evaluate("__pike.sim.env.light")
-    page.screenshot(path=SHOTS + "pike-night.png")
+    shot(page, SHOTS + "pike-night.png")
     check("3c night shot has light near 0", night_light < 0.1, f"light={night_light:.3f}")
     page.evaluate("__shot(12, [], 1.1)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-lookup.png")
+    shot(page, SHOTS + "pike-lookup.png")
     # 3f noon shallows near a reed patch, camera pitched down at the bottom (caustics, stones, litter)
     spot = page.evaluate("""() => {
       const s = __pike.sim, pl = s.player(), w = s.world;
@@ -158,12 +166,12 @@ with sync_playwright() as pw:
     }""")
     page.evaluate("__shot(12, [], -0.65)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-shallow-bottom.png")
+    shot(page, SHOTS + "pike-shallow-bottom.png")
     page.wait_for_timeout(1500)
-    page.screenshot(path=SHOTS + "pike-shallow-bottom-b.png")
+    shot(page, SHOTS + "pike-shallow-bottom-b.png")
     page.evaluate("__shot(12, [], 1.0)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-shallow-lookup.png")
+    shot(page, SHOTS + "pike-shallow-lookup.png")
     print("shallow spot", spot)
     # quality switch must not leak GPU resources. Geometry/texture uploads are lazy (only what a frame draws), so each state is
     # rendered from four looks before counting; the scene-graph geometry count (by object type) is deterministic and checked too.
@@ -201,7 +209,7 @@ with sync_playwright() as pw:
     check("3h lily pads exist", pad is not None and pad["n"] > 20, str(pad))
     page.evaluate("__shot(12, [], 1.0)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-lilypads-up.png")
+    shot(page, SHOTS + "pike-lilypads-up.png")
     page.evaluate("""() => { const pl = __pike.sim.player(); pl.pos.x = 0; pl.pos.z = 0; pl.pos.y = -2.5; pl.yaw = 0; }""")
 
     # 3i graphics set: style x quality x time of day, same spot and prey (post chain, shafts, stylised bands/outlines)
@@ -213,10 +221,10 @@ with sync_playwright() as pw:
         gfx(st, q)
         page.evaluate(f"__shot({hour}, {prey_row}, 0.45)")
         page.wait_for_timeout(5000)
-        page.screenshot(path=SHOTS + f"pike-gfx-{name}.png")
+        shot(page, SHOTS + f"pike-gfx-{name}.png")
     page.evaluate("__shot(12, [[0.6, -0.1, 0, 'perch'], [0.8, 0.2, 0.04, 'perch']], 0)")
     page.wait_for_timeout(5000)
-    page.screenshot(path=SHOTS + "pike-gfx-perch-close.png")
+    shot(page, SHOTS + "pike-gfx-perch-close.png")
     calls = page.evaluate("__pike.view.drawCalls")
     check("3i draw calls on High under 150", calls < 150, f"calls={calls}")
     gfx("realistic", "high")
@@ -241,7 +249,7 @@ with sync_playwright() as pw:
     page.keyboard.down("KeyR")
     page.wait_for_timeout(1500)
     rest_txt = page.inner_text("#rest")
-    page.screenshot(path=SHOTS + "pike-resting.png")
+    shot(page, SHOTS + "pike-resting.png")
     # each rest frame is 1200 bio-s; resting stops by itself (hunger, threat), so wait for a clear jump in sim time (normal play adds ~0.06 s per wall-second here)
     try:
         page.wait_for_function("(t) => __pike.sim.time > t + 60", arg=t0, timeout=60000)
@@ -262,7 +270,7 @@ with sync_playwright() as pw:
         pass
     ov = page.inner_text("#overlay")
     check("5 death screen shows Start a new life", "Start a new life" in ov, ov[:100].replace("\n", " "))
-    page.screenshot(path=SHOTS + "pike-death.png")
+    shot(page, SHOTS + "pike-death.png")
 
     # 6. mobile
     mctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -274,12 +282,12 @@ with sync_playwright() as pw:
     mp.goto(URL)
     mp.wait_for_selector("#overlay button", timeout=60000)
     sw = mp.evaluate("document.documentElement.scrollWidth")
-    mp.screenshot(path=SHOTS + "pike-mobile.png")
+    shot(mp, SHOTS + "pike-mobile.png")
     check("6 mobile no horizontal scroll", sw <= 390, f"scrollWidth={sw}")
     mp.get_by_role("button", name="Start a new life").click(timeout=120000)
     mp.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
     mp.wait_for_timeout(1500)
-    mp.screenshot(path=SHOTS + "pike-mobile-playing.png")
+    shot(mp, SHOTS + "pike-mobile-playing.png")
     check("6b touch layer visible", mp.is_visible("#touch .touch-layer") and mp.is_visible("#touch .touch-strike"))
     check("6c mobile no console errors", not merrors, "; ".join(merrors[:3]))
 
