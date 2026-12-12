@@ -112,6 +112,8 @@ function falloffTexture(crisp: boolean): THREE.DataTexture {
 
 export interface Shadows {
   update(env: { light: number }, view?: CullView): void;
+  /** Debug A/B switch: hide the decals (and skip their per-frame work) to measure what they cost on a real GPU. */
+  setEnabled(on: boolean): void;
   dispose(): void;
 }
 
@@ -121,7 +123,7 @@ export interface Shadows {
  * Low builds nothing. The sun is treated as straight overhead, so a shadow sits directly below its caster.
  */
 export function buildShadows(ctx: RenderCtx): Shadows {
-  if (ctx.gfx.quality !== "high") return { update() {}, dispose() {} };
+  if (ctx.gfx.quality !== "high") return { update() {}, setEnabled() {}, dispose() {} };
   const world = ctx.sim.world;
   const geo = new THREE.PlaneGeometry(1, 1);
   geo.rotateX(-Math.PI / 2); // flat, long axis along +x like a fish body
@@ -164,8 +166,14 @@ export function buildShadows(ctx: RenderCtx): Shadows {
   };
   const near = (x: number, z: number, view: CullView | undefined): boolean => !view || Math.hypot(x - view.x, z - view.z) <= view.radius;
 
+  let enabled = true;
   return {
+    setEnabled(on) {
+      enabled = on;
+      mesh.visible = on;
+    },
     update(env, view) {
+      if (!enabled) return;
       n = 0;
       const light = env.light;
       for (const l of statics) if (l.strength * light >= 0.01 && near(l.x, l.z, view)) put(l, light);

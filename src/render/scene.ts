@@ -43,6 +43,7 @@ export class PikeScene {
   private plants: ReturnType<typeof buildPlants>;
   private shafts: ReturnType<typeof buildShafts>;
   private shadows: ReturnType<typeof buildShadows>;
+  private shadowsOn = true;
   private post: PostChain | null = null;
   private parts: Part[];
   private gfx: GfxSettings;
@@ -73,6 +74,7 @@ export class PikeScene {
     this.above = buildAbove(this.ctx);
     this.shafts = buildShafts(this.ctx);
     this.shadows = buildShadows(this.ctx);
+      this.shadows.setEnabled(this.shadowsOn);
     this.parts = this.partList();
     this.resize();
     this.buildPostChain();
@@ -112,6 +114,7 @@ export class PikeScene {
     if (styleChanged && !qualityChanged) {
       this.shadows.dispose();
       this.shadows = buildShadows(this.ctx);
+      this.shadows.setEnabled(this.shadowsOn);
       this.parts = this.partList();
     }
     setOutlinesVisible(this.camera, s.style === "stylised");
@@ -127,7 +130,15 @@ export class PikeScene {
     this.shafts = buildShafts(this.ctx);
     this.shadows.dispose();
     this.shadows = buildShadows(this.ctx);
+      this.shadows.setEnabled(this.shadowsOn);
     this.parts = this.partList();
+  }
+
+  /** Debug A/B: toggle the lakebed shadows; returns the new state. Survives quality/style rebuilds. */
+  toggleShadows(): boolean {
+    this.shadowsOn = !this.shadowsOn;
+    this.shadows.setEnabled(this.shadowsOn);
+    return this.shadowsOn;
   }
 
   private onResize = (): void => this.resize();
