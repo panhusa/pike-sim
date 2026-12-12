@@ -3,6 +3,8 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -27,8 +29,30 @@ jobs:
       - run: npx tsc --noEmit
       # Calibration tests take several minutes; run them locally with `npm test` / `npm run calibrate`.
       - run: npm run test:fast
+  browser:
+    # Real-browser smoke test (software GL): starts a life, saves and reloads, rests, dies, and checks the phone layout.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vite build
+      - run: npx vite preview --port 5199 --strictPort &
+      - run: pip install playwright==1.63.0 && playwright install --with-deps chromium
+      - run: python3 scripts/browser-check.py
+        timeout-minutes: 15
+        env:
+          PIKE_SHOTS: ${{ runner.temp }}/pike-shots/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pike-shots
+          path: ${{ runner.temp }}/pike-shots/
   build:
-    needs: test
+    needs: [test, browser]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +66,8 @@ jobs:
         with:
           path: dist
   deploy:
+    # pull requests run the tests and the build but never deploy
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:
