@@ -5,13 +5,13 @@ import { defaultParams } from "./sim/params";
 import { angleDiff, clamp } from "./sim/math";
 import { continueAsOffspring, lifeSummary, offspringOptions } from "./sim/lifecycle";
 import { MILESTONE_TEXT } from "./sim/milestones";
-import { condition, hunger, tooFullFor, type PikeInput, type PikeState } from "./sim/pike";
-import { restBlockers, restFor, type RestBlocker } from "./sim/rest";
+import { tooFullFor, type PikeInput, type PikeState } from "./sim/pike";
+import { restBlockers, restFor } from "./sim/rest";
 import { parseSave, toSaveFile } from "./sim/save";
 import { Minimap } from "./ui/minimap";
 import { presetSettings, type SimSettings } from "./sim/settings";
 import type { MapShape } from "./sim/world";
-import { placePlayerNearPrey, Simulation, type MissReason, type SimEvent } from "./sim/simulation";
+import { placePlayerNearPrey, Simulation, type SimEvent } from "./sim/simulation";
 import { lungeTargets, type LungeTarget } from "./sim/lunge";
 import { AdaptiveResolution, stepPlan } from "./ui/frameBudget";
 import { GameSession } from "./ui/gameSession";
@@ -29,6 +29,8 @@ import { browserStorage, type SaveStore } from "./ui/storage";
 import { listSlots, migrateV1, slotStore } from "./ui/slots";
 import { GamepadInput, type PadState } from "./ui/gamepad";
 import { openPadSetup, padSetupOpen } from "./ui/padSetup";
+import { BLOCKER_TEXT, MISS_TEXT, pulseStomach, say, updateHud } from "./ui/hud";
+import { Steering } from "./ui/steering";
 import { SessionRecorder } from "./ui/recorder";
 import { EGG_LENGTH_CM, placeInWeedBed, startLengthCm } from "./sim/nursery";
 
@@ -56,8 +58,8 @@ function recStart(): void {
     pad: GamepadInput.first()?.id ?? null,
     gfx: { ...gfx },
     settings: s ? { ...s.settings } : null,
-    mouseSens,
-    invertMouse,
+    mouseSens: steer.mouseSens,
+    invertMouse: steer.invertMouse,
   });
   recBadge.style.display = "block";
   say("Recording: F9 to stop and save", 2500);
@@ -163,71 +165,11 @@ let eventCursor = 0;
 let lastDay = 0;
 
 // --- input: the mouse sets a desired heading, the body turns toward it at its own rate ---
-const INVERT_KEY = "pike.invertMouse.v1";
-let invertMouse = (() => {
-  try {
-    return localStorage.getItem(INVERT_KEY) === "1";
-  } catch {
-    return false;
-  }
-})();
-/** Mouse sensitivity, relative to the original 0.0025 rad/px (playtest: too twitchy, so the default is lower). */
-const SENS_KEY = "pike.mouseSens.v1";
-const MOUSE_RAD_PER_PX = 0.0025;
-let mouseSens = (() => {
-  try {
-    const v = Number(localStorage.getItem(SENS_KEY));
-    return v >= 0.2 && v <= 2 ? v : 0.6;
-  } catch {
-    return 0.6;
-  }
-})();
-/** How far the wanted heading may run ahead of the body (rad): a big flick no longer queues a long spin. */
-const MAX_LEAD = 0.8;
-/** Turn command per radian of heading error (was 3: snappy but jerky). */
-const STEER_GAIN = 2.2;
-/** A/D or Left/Right arrow turn speed of the wanted heading (rad/s). */
-const KB_TURN_RAD_S = 1.6;
-/** Within this height over the lakebed (m) a dive flattens out, so the pike glides along the bottom instead of ploughing into it. */
-const BOTTOM_ASSIST_M = 0.6;
-/** Body attitude at the last input step: a lunge turns the body, and the wanted heading turns with it (mouse input kept). */
-let lastBodyYaw = 0;
-let lastBodyPitch = 0;
-/** Keyboard / gamepad pitch: hold to dive or rise (up to this angle), the pike levels out again on release. */
-const HOLD_PITCH = 0.75;
-const HOLD_PITCH_RATE = 2;
-const LEVEL_RATE = 1.5;
-/** true while the pitch comes from keys or a stick (it then levels out on release); mouse movement clears it */
-let pitchHeld = false;
+const steer = new Steering();
 const gamepad = new GamepadInput();
 let pad: PadState = gamepad.read([]);
-const mousePref = {
-  get invertY() {
-    return invertMouse;
-  },
-  get sens() {
-    return mouseSens;
-  },
-  onSens(v: number) {
-    mouseSens = v;
-    try {
-      localStorage.setItem(SENS_KEY, String(v));
-    } catch {
-      /* storage blocked: applies for this visit only */
-    }
-  },
-  onChange(v: boolean) {
-    invertMouse = v;
-    try {
-      localStorage.setItem(INVERT_KEY, v ? "1" : "0");
-    } catch {
-      /* storage blocked: applies for this visit only */
-    }
-  },
-};
+const mousePref = steer.pref;
 const keys = new Set<string>();
-let wantYaw = 0;
-let wantPitch = 0;
 let burstQueued = false;
 let restLatch = false; // after a rest stop, R must be released before resting again
 const TIME_SCALES = [1, 10, 60];
@@ -275,14 +217,9 @@ canvas.addEventListener("mousedown", () => {
 });
 addEventListener("mousemove", (e) => {
   if (mode !== "playing" || document.pointerLockElement !== canvas) return;
-  const k = MOUSE_RAD_PER_PX * mouseSens;
-  const pl = sim?.player();
-  wantYaw += e.movementX * k;
   recMouse.dx += e.movementX;
   recMouse.dy += e.movementY;
-  if (e.movementY) pitchHeld = false;
-  if (pl) wantYaw = pl.yaw + clamp(angleDiff(wantYaw, pl.yaw), -MAX_LEAD, MAX_LEAD);
-  wantPitch = clamp(wantPitch - e.movementY * k * (invertMouse ? -1 : 1), -0.9, 0.9);
+  steer.mouseMove(e.movementX, e.movementY, sim?.player() ?? undefined);
 });
 canvas.addEventListener("click", () => {
   if (mode === "playing" && !touchOn && document.pointerLockElement !== canvas) lockPointer();
@@ -330,50 +267,11 @@ function playerInputRaw(pl: PikeState): PikeInput {
   const burst = burstQueued || !!touchIn?.burst;
   burstQueued = false;
   if (touchIn) touchIn.burst = false; // edge-triggered: one strike per press, not one per sim step
-  if (touchIn) {
-    // joystick: no pitch axis, so the pike levels out (as the desktop mouse does at wantPitch 0)
-    const pitchRate = touchIn.level ? clamp(-pl.pitch * 3, -1, 1) : touchIn.pitchRate;
-    // keep the camera lead (render uses wantYaw/wantPitch) consistent with the touch-driven turn
-    // tilt: the camera leads into the turn; joystick: the stick is camera-relative, so a leading camera would chase itself
-    const lead = controlMode === "joystick" ? 0 : 1 / 3;
-    wantYaw = pl.yaw + touchIn.yawRate * lead;
-    wantPitch = clamp(pl.pitch + pitchRate * lead, -0.9, 0.9);
-    return { throttle: Math.max(kbThrottle, touchIn.throttle), yawRate: touchIn.yawRate, pitchRate, burst };
-  }
-  if (pl.lockId !== null) {
-    // a committed lunge steers the body; the wanted heading turns by the same amount, so the pike does not swing back
-    // afterwards and mouse movement during the lunge is kept rather than thrown away
-    wantYaw += angleDiff(pl.yaw, lastBodyYaw);
-    wantPitch = clamp(wantPitch + pl.pitch - lastBodyPitch, -0.9, 0.9);
-  }
-  lastBodyYaw = pl.yaw;
-  lastBodyPitch = pl.pitch;
-  if (sim && wantPitch < 0) {
-    const clear = pl.pos.y - sim.world.bottomY(pl.pos.x, pl.pos.z);
-    if (clear < BOTTOM_ASSIST_M) wantPitch = Math.max(wantPitch, -0.9 * Math.max(0, clear - 0.15) / (BOTTOM_ASSIST_M - 0.15));
-  }
-  const throttle = kbThrottle;
-  wantYaw = pl.yaw + clamp(angleDiff(wantYaw, pl.yaw), -MAX_LEAD, MAX_LEAD);
-  return { throttle, yawRate: clamp(angleDiff(wantYaw, pl.yaw) * STEER_GAIN, -1, 1), pitchRate: clamp((wantPitch - pl.pitch) * STEER_GAIN, -1, 1), burst };
+  const clearance = sim ? pl.pos.y - sim.world.bottomY(pl.pos.x, pl.pos.z) : null;
+  return steer.input(pl, { kbThrottle, burst, touch: touchIn, controlMode, clearance });
 }
 
 // --- HUD ---
-const logEl = $("log");
-function say(text: string, ms = 5000): void {
-  const d = document.createElement("div");
-  d.textContent = text;
-  logEl.appendChild(d);
-  setTimeout(() => d.remove(), ms);
-  while (logEl.children.length > 6) logEl.firstChild?.remove();
-}
-const MISS_TEXT: Record<MissReason, string> = { evaded: "Missed: it dodged.", "too-big": "Too big to swallow.", full: "Too full to swallow.", "off-axis": "Off target." };
-let pulseTimer = 0;
-function pulseStomach(): void {
-  const bar = $("stomachBar");
-  bar.classList.add("pulse");
-  clearTimeout(pulseTimer);
-  pulseTimer = window.setTimeout(() => bar.classList.remove("pulse"), 400);
-}
 let outcomes = new BurstOutcomes();
 function sayOutcome(e: SimEvent | null, s: Simulation): void {
   if (!e) return;
@@ -408,32 +306,6 @@ function drainEvents(s: Simulation, pl: PikeState): void {
   }
   if (s.events.length < eventCursor) eventCursor = s.events.length; // buffer was trimmed
   sayOutcome(outcomes.end(pl.alive && pl.burstTimeLeft > 0), s);
-}
-
-const BLOCKER_TEXT: Record<RestBlocker, string> = { dead: "", moving: "moving", "no-cover": "no cover", "rival-near": "large pike nearby" };
-const SEASONS = { winter: "Winter", spring: "Spring", summer: "Summer", autumn: "Autumn" } as const;
-let stepMs = 0;
-function updateHud(s: Simulation, pl: PikeState, restText: string): void {
-  const p = s.paramsFor(pl);
-  $("len").textContent = `${pl.lengthCm.toFixed(1)} cm`;
-  $("wt").textContent = pl.weight >= 1000 ? `${(pl.weight / 1000).toFixed(2)} kg` : `${Math.round(pl.weight)} g`;
-  $("age").textContent = `${pl.ageDays.toFixed(1)} days`;
-  $("enTxt").textContent = `${Math.round(pl.energy)}%`;
-  ($("enBar").firstElementChild as HTMLElement).style.width = `${(pl.energy / p.pike.energyMax) * 100}%`;
-  const h = hunger(pl, p, s.env.tempC);
-  $("hgTxt").textContent = condition(pl, p) < 0.8 ? "starving" : h > 0.6 ? "hungry" : h > 0.25 ? "peckish" : "full";
-  ($("hungerBar").firstElementChild as HTMLElement).style.width = `${clamp(h, 0, 1) * 100}%`;
-  $("stomTxt").textContent = `${Math.round(pl.stomachG)} g`;
-  ($("stomachBar").firstElementChild as HTMLElement).style.width = `${clamp(pl.stomachG / (pl.weight * p.pike.stomachMaxFracOfWeight), 0, 1) * 100}%`;
-  $("spd").textContent = `${(pl.speed / (pl.lengthCm / 100)).toFixed(1)} BL/s`;
-  const hh = Math.floor(s.env.dayFraction * 24);
-  const mm = Math.floor((s.env.dayFraction * 24 - hh) * 60);
-  const dbg = debug
-    ? `  ·  ×${TIME_SCALES[timeScaleIdx]}  ·  step ${stepMs.toFixed(2)} ms  ·  ${fpsShown.toFixed(0)} fps  ·  ${view?.drawCalls ?? 0} calls  ·  ${gfx.quality}`
-    : "";
-  $("clock").textContent = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}${dbg}`;
-  $("env").textContent = `${SEASONS[s.env.season]} · day ${s.env.dayOfYear} · ${s.env.tempC.toFixed(1)} °C · vis ${s.env.visibilityM.toFixed(1)} m`;
-  $("rest").textContent = restText;
 }
 
 // --- saving ---
@@ -531,9 +403,7 @@ async function enter(next: Simulation): Promise<boolean> {
   const pl = sim.player()!;
   mountTouch(pendingPermission);
   pendingPermission = undefined;
-  wantYaw = lastBodyYaw = pl.yaw;
-  wantPitch = 0;
-  lastBodyPitch = pl.pitch;
+  steer.reset(pl);
   eventCursor = sim.events.length;
   outcomes = new BurstOutcomes();
   game.authority = net?.kind !== "guest";
@@ -917,6 +787,7 @@ let adaptiveRes: AdaptiveResolution | null = null;
 /** First 3 s of play decide the automatic drop to low quality (only when the player never chose a quality). */
 let fpsProbe = { acc: 0, frames: 0, done: false };
 let fpsShown = 0;
+let stepMs = 0;
 function probeQuality(dt: number): void {
   if (fpsProbe.done || !view) return;
   fpsProbe.acc += dt;
@@ -945,8 +816,8 @@ function recFrame(s: Simulation, pl: PikeState, frameDt: number): void {
     floor: r2(s.world.bottomY(pl.pos.x, pl.pos.z)),
     yaw: r3(pl.yaw),
     pitch: r3(pl.pitch),
-    wantYaw: r3(wantYaw),
-    wantPitch: r3(wantPitch),
+    wantYaw: r3(steer.wantYaw),
+    wantPitch: r3(steer.wantPitch),
     speed: r2(pl.speed),
     lengthCm: r2(pl.lengthCm),
     energy: Math.round(pl.energy),
@@ -1000,21 +871,13 @@ function padAndKeys(frameDt: number): void {
   const pl = sim?.player();
   if (!pl || !view || touchIn) return;
   view.rig.orbit += pad.orbit * 1.6 * frameDt;
-  const kbTurn = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
-  const turn = kbTurn || pad.turn * 1.3;
-  if (turn) wantYaw = pl.yaw + clamp(angleDiff(wantYaw + turn * KB_TURN_RAD_S * frameDt, pl.yaw), -MAX_LEAD, MAX_LEAD);
-  const kbPitch = (keys.has("KeyF") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0);
-  const pitch = kbPitch || pad.pitch * (pad.standard && invertMouse ? -1 : 1);
-  const move = (target: number, rate: number): void => {
-    wantPitch += clamp(target - wantPitch, -rate * frameDt, rate * frameDt);
-  };
-  if (pitch) {
-    pitchHeld = true;
-    move(pitch * HOLD_PITCH, HOLD_PITCH_RATE);
-  } else if (pitchHeld) {
-    move(0, LEVEL_RATE);
-    if (wantPitch === 0) pitchHeld = false;
-  }
+  steer.keysAndPad(pl, frameDt, {
+    kbTurn: (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0),
+    kbPitch: (keys.has("KeyF") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0),
+    padTurn: pad.turn,
+    padPitch: pad.pitch,
+    padStandard: pad.standard,
+  });
 }
 
 function frame(now: number): void {
@@ -1045,7 +908,7 @@ function frame(now: number): void {
     if (rec.active) recFrame(sim, pl, frameDt);
     if (mode === "playing" && !pl.alive) die();
     if (firstRender) performance.mark("pike:render0");
-    view.render(pl, sim.time, sim.env, frameDt, { yaw: angleDiff(wantYaw, pl.yaw), pitch: wantPitch - pl.pitch });
+    view.render(pl, sim.time, sim.env, frameDt, { yaw: angleDiff(steer.wantYaw, pl.yaw), pitch: steer.wantPitch - pl.pitch });
     if (firstRender) performance.measure("pike:firstRender", "pike:render0");
     firstRender = false;
     if (mode === "playing") probeQuality(frameDt);
@@ -1054,7 +917,8 @@ function frame(now: number): void {
     if (ratio) view.setPixelRatio(ratio);
     if (mode === "playing") view.rig.orbit += ((keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0)) * 1.6 * frameDt;
     game.frame(frameDt, sim, pl, view, mode === "playing" && !restText.startsWith("Resting")); // no hunter clock during rest
-    updateHud(sim, pl, restText);
+    const dbgText = debug ? `  ·  ×${TIME_SCALES[timeScaleIdx]}  ·  step ${stepMs.toFixed(2)} ms  ·  ${fpsShown.toFixed(0)} fps  ·  ${view?.drawCalls ?? 0} calls  ·  ${gfx.quality}` : "";
+    updateHud(sim, pl, restText, dbgText);
     updateHunting(sim, pl, view, mode === "playing");
     if (net) updateOnlineHud(sim, pl, view);
     const showing = mode === "playing" || mode === "paused";
