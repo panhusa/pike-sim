@@ -6,6 +6,7 @@ import { canStartBurst, condition, makePike, stepPike, lengthM, stomachRoom, too
 import { homingInput, lungeCandidate, PLAYER_AIM_S, PLAYER_HOMING_MAX } from "./lunge";
 import { NURSERY_END_CM, NURSERY_PREY_FRAC, gameGrow, nurseryGrow } from "./nursery";
 import { makeRivalMemory, pickHome, rivalInput } from "./rival";
+import { speciesParams } from "../species/apply";
 import { presetSettings, type SimSettings } from "./settings";
 import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
@@ -134,6 +135,7 @@ export class Simulation {
   /** Guest mirror only: the tyrant's pike id, learned from events (the host has `tyrant`). For the renderer. */
   tyrantSeenId: number | null = null;
   private arcadeParams: Params | null = null;
+  private speciesCache: Params | null = null;
   private inputs = new Map<number, PikeInput>();
   private attempted = new Set<string>();
   /** Pike ids whose current burst produced a capture or miss (transient, not saved). */
@@ -480,7 +482,8 @@ export class Simulation {
   /** Params a pike lives by: the shared set, or the arcade-tuned copy for the player when arcade is on. */
   paramsFor(pk: PikeState): Params {
     if (!this.arcade || !this.isHuman(pk)) return this.p;
-    return (this.arcadeParams ??= arcadeParams(this.p, this.settings.growthMul ?? 1));
+    this.arcadeParams ??= arcadeParams(this.p, this.settings.growthMul ?? 1);
+    return (this.speciesCache ??= speciesParams(this.arcadeParams, this.settings.species));
   }
 
   isHuman(pk: PikeState): boolean {
