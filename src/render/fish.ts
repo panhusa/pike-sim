@@ -10,6 +10,8 @@ import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
 import { applyWater } from "./water";
 import { addTailWag } from "./fishGeometry";
 import { buildFishModel, DETAIL } from "./fishModel";
+import { buildCrustaceans } from "./crustacean";
+import { isCrawler } from "../sim/euroSpecies";
 import {
   PREY_FILL,
   PREY_RIM,
@@ -84,7 +86,6 @@ const MAX_ARCADE_ONLY = 80;
 const RIVAL_TINT = 0.55;
 /** Emissive red on the tyrant's body. */
 const TYRANT_GLOW = 0x6a1010;
-const PREY_KINDS: PreyKind[] = ["roach", "perch", "rudd", "bream", "tench"];
 /** Fish nearer than this (m, from the camera to the nearest point of the body) keep full detail; farther ones use the coarser model. */
 export const FISH_LOD_NEAR_M = 4;
 type Lod = "near" | "far";
@@ -137,6 +138,8 @@ export function buildFish(
   const phaseAttrs = new Map<PreyKind, Record<Lod, THREE.InstancedBufferAttribute>>();
 
   const maxFor = (kind: PreyKind): number => (isArcadeOnly(ctx.sim.p.prey[kind]) ? MAX_ARCADE_ONLY : MAX_PREY);
+  const crustaceans = buildCrustaceans(ctx);
+  const PREY_KINDS = (Object.keys(ctx.sim.p.prey) as PreyKind[]).filter((k) => !isCrawler(ctx.sim.p.prey[k])) as (PreyKind & FishSpecies)[];
   for (const kind of PREY_KINDS) {
     const cap = maxFor(kind);
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
@@ -247,6 +250,7 @@ export function buildFish(
       const counts = new Map<PreyKind, number>(); // per kind, near + far together (the instance budget)
       const slots = { near: new Map<PreyKind, number>(), far: new Map<PreyKind, number>() };
       for (const f of ctx.sim.prey) {
+        if (!preyMeshes.has(f.kind)) continue; // crustaceans are drawn by buildCrustaceans
         const used = counts.get(f.kind) ?? 0;
         if (used >= maxFor(f.kind)) continue;
         counts.set(f.kind, used + 1);
@@ -266,6 +270,7 @@ export function buildFish(
         mesh.setMatrixAt(i, tmp.matrix);
         phaseAttrs.get(f.kind)![lod].setX(i, phaseOf(f.id));
       }
+      crustaceans.update(view);
       for (const [kind, meshes] of preyMeshes) {
         for (const lod of LODS) {
           const mesh = meshes[lod];
@@ -277,6 +282,7 @@ export function buildFish(
       }
     },
     dispose() {
+      crustaceans.dispose();
       for (const m of pikeMeshes.values()) {
         ctx.scene.remove(m);
         (m.material as THREE.Material).dispose();

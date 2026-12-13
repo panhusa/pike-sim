@@ -636,7 +636,7 @@ function die(noOffspring = false, persist = true): void {
     game.death();
     if (document.pointerLockElement) document.exitPointerLock?.();
     const killer = pl?.killedBy !== undefined ? playerName(pl.killedBy) : null;
-    const cause = pl?.deathCause === "caught" ? "An angler landed you. Into the keep net!" : pl?.deathCause === "heron" ? "A heron speared you." : pl?.deathCause === "otter" ? "An otter caught you." : killer ? `${killer} ate you.` : pl?.deathCause === "starvation" ? "You starved." : "A bigger pike got you.";
+    const cause = pl?.deathCause === "caught" ? "An angler landed you. Into the keep net!" : pl?.deathCause === "heron" ? "A heron speared you." : pl?.deathCause === "otter" ? "An otter caught you." : pl?.deathCause === "predator" ? "A big predatory fish got you." : killer ? `${killer} ate you.` : pl?.deathCause === "starvation" ? "You starved." : "A bigger pike got you.";
     return showOnlineDeath(overlay, cause, game.points, respawnOnline, leaveOnline);
   }
   const s = lifeSummary(sim);

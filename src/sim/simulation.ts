@@ -10,6 +10,7 @@ import { speciesParams } from "../species/apply";
 import { eatsPike, eatsPrey } from "../species/diet";
 import { isWalker, walkOnBottom } from "../species/walk";
 import { presetSettings, type SimSettings } from "./settings";
+import { EURO_STOCK, stepPredators } from "./euroSpecies";
 import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
 import { cohortsDay, stepSpawning, type Cohort, type SpawnState } from "./spawning";
@@ -35,7 +36,7 @@ export type SimEvent =
   | ExtraEvent
   | LeapEvent
   | { type: "bitten"; pikeId: number; byPikeId: number; health: number; t: number }
-  | { type: "scared"; pikeId: number; byId: number; cause: "pike" | "heron" | "otter" | "tyrant"; t: number }
+  | { type: "scared"; pikeId: number; byId: number; cause: "pike" | "heron" | "otter" | "predator" | "tyrant"; t: number }
   | { type: "hunter-start"; hunterId: number; targetId: number; lengthCm: number; t: number }
   | { type: "hunter-end"; hunterId: number; targetId: number; outcome: NonNullable<Hunter["outcome"]>; t: number }
   | { type: "tyrant-start"; tyrantId: number; targetId: number; lengthCm: number; t: number }
@@ -79,7 +80,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /** Game only: live prey kept topped up to this multiple of each kind's carrying capacity. */
 export const ARCADE_STOCK = 1.25;
 /** Game-only species: carrying capacity as a share of the roach capacity (kept out of this.capacity, so recruitment never sees them). */
-export const ARCADE_ONLY_STOCK: Partial<Record<PreyKind, number>> = { bream: 0.25, tench: 0.15 };
+export const ARCADE_ONLY_STOCK: Partial<Record<PreyKind, number>> = { bream: 0.25, tench: 0.15, ...EURO_STOCK };
 /** Health an arcade bite costs: three bites from full health kill. */
 export const ARCADE_BITE = 0.34;
 /** Arcade health regained per real second while not starving (one bite back in about a minute). */
@@ -313,7 +314,7 @@ export class Simulation {
    * Game: a heron's stab or an otter's bite on a human. Chill: a scare. Otherwise one heart; the last
    * heart kills with `deathCause = cause`.
    */
-  hurtPlayer(pk: PikeState, cause: "heron" | "otter", byId: number): void {
+  hurtPlayer(pk: PikeState, cause: "heron" | "otter" | "predator", byId: number): void {
     if (!pk.alive) return;
     if (this.chill) return this.scare(pk, byId, cause);
     if (pk.health > ARCADE_BITE + 0.01) {
@@ -330,7 +331,7 @@ export class Simulation {
   }
 
   /** Game: a threat frightened a chill player. Stops it dead; health untouched. Used by hunters, birds, otters, tyrants. */
-  scare(pk: PikeState, byId: number, cause: "pike" | "heron" | "otter" | "tyrant"): void {
+  scare(pk: PikeState, byId: number, cause: "pike" | "heron" | "otter" | "predator" | "tyrant"): void {
     pk.speed = 0;
     pk.burstTimeLeft = 0;
     this.events.push({ type: "scared", pikeId: pk.id, byId, cause, t: this.time });
@@ -621,6 +622,7 @@ export class Simulation {
       }
     }
 
+    if (this.arcade) stepPredators(this, live, dt);
     if (this.arcade) {
       this.extras.step(this, dt);
       this.arcadeRestock(dt);

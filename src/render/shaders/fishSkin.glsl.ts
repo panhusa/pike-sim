@@ -7,7 +7,9 @@
 import * as THREE from "three";
 import { ANATOMY, FIN } from "../fishModel";
 
-export type FishSpecies = "pike" | "perch" | "roach" | "rudd" | "bream" | "tench";
+import { EURO_SKINS, type EuroFish } from "../euroFish";
+
+export type FishSpecies = "pike" | "perch" | "roach" | "rudd" | "bream" | "tench" | EuroFish;
 
 export interface SkinSpec {
   back: string;
@@ -34,6 +36,7 @@ export interface SkinSpec {
 }
 
 export const SKINS: Record<FishSpecies, SkinSpec> = {
+  ...EURO_SKINS,
   pike: {
     back: "#26341a",
     flank: "#5f6f33",

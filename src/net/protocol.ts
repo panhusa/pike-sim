@@ -7,8 +7,8 @@ import type { Angler, Frog, Heron, Insect, InsectKind, LureState, Otter } from "
 import type { PreyKind } from "../sim/params";
 import type { SimEvent } from "../sim/simulation";
 
-/** Bump when the wire format changes (2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
-export const PROTOCOL_VERSION = 2;
+/** Bump when the wire format changes (3: eel, ruffe, zander, burbot, asp, wels, crayfish and crab prey kinds; 2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
+export const PROTOCOL_VERSION = 3;
 export const MAX_PLAYERS = 6;
 export const SNAPSHOT_HZ = 15;
 export const INPUT_HZ = 20;
@@ -238,7 +238,7 @@ export interface FullMsg {
 export type HostMsg = WelcomeMsg | SnapMsg | EventsMsg | YouMsg | FullMsg;
 
 // ---- prey packing: id u32, kind u8, alive u8, len u16 (mm), pos 3 x i16 (cm), vel 3 x i16 (mm/s) = 20 bytes ----
-export const PREY_KINDS: PreyKind[] = ["roach", "perch", "rudd", "bream", "tench"];
+export const PREY_KINDS: PreyKind[] = ["roach", "perch", "rudd", "bream", "tench", "eel", "ruffe", "zander", "burbot", "asp", "wels", "nobleCrayfish", "signalCrayfish", "mittenCrab"];
 const PREY_BYTES = 20;
 
 export interface PreyLite {

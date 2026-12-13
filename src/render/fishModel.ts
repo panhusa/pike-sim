@@ -9,6 +9,7 @@
  */
 import * as THREE from "three";
 import type { FishSpecies } from "./shaders/fishSkin.glsl";
+import { EURO_ANATOMY } from "./euroFish";
 
 export const FIN = { dorsal1: 0, dorsal2: 1, anal: 2, caudal: 3, pectoral: 4, pelvic: 5 } as const;
 
@@ -44,6 +45,7 @@ export interface Anatomy {
 const bump = (u: number, peak: number, sharp = 1): number => Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, u))), sharp) * peak;
 
 export const ANATOMY: Record<FishSpecies, Anatomy> = {
+  ...EURO_ANATOMY,
   pike: {
     body: [
       [0, 0.004, 0.004, 0.01],
