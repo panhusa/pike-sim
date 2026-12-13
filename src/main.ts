@@ -329,7 +329,7 @@ addEventListener("pagehide", () => autosave());
 function settingsFrom(c: NewLifeConfig): SimSettings {
   const base = presetSettings(c.preset === "custom" ? "natural" : c.preset, c.deathMode, defaultParams);
   const s = c.preset === "custom" ? { ...base, rivalCount: c.rivalCount, rivalSizeScale: c.rivalSizeScale, aggression: c.aggression } : base;
-  return { ...s, map: c.map, chill: c.chill, big: true, growthMul: c.growthMul, startEgg: c.startEgg, ...(c.startCm === undefined ? {} : { startCm: c.startCm }) };
+  return { ...s, map: c.map, chill: c.chill, big: true, growthMul: c.growthMul, startEgg: c.startEgg, ...(c.species ? { species: c.species } : {}), ...(c.startCm === undefined ? {} : { startCm: c.startCm }) };
 }
 
 function warnSaveFailed(): void {

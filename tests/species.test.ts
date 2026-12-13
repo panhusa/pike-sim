@@ -36,3 +36,51 @@ describe("species", () => {
     expect(sim.paramsFor(rival)).toBe(sim.p);
   });
 });
+
+import { eatsPike, eatsPrey } from "../src/species/diet";
+import { walkOnBottom, isWalker } from "../src/species/walk";
+import { startLengthCm } from "../src/sim/nursery";
+import { lungeTargets } from "../src/sim/lunge";
+
+describe("species diet, start and walking", () => {
+  it("pike eat anything; a roach past the nursery eats only fry; a perch eats its diet and no pike", () => {
+    expect(eatsPrey(undefined, "bream", 40, 60)).toBe(true);
+    expect(eatsPike(undefined)).toBe(true);
+    expect(eatsPrey("roach", "perch", 8, 30)).toBe(false);
+    expect(eatsPrey("roach", "perch", 3, 30)).toBe(true); // fry
+    expect(eatsPrey("roach", "perch", 8, 10)).toBe(true); // nursery
+    expect(eatsPrey("perch", "roach", 10, 30)).toBe(true);
+    expect(eatsPrey("perch", "tench", 10, 30)).toBe(false);
+    expect(eatsPike("perch")).toBe(false);
+  });
+
+  it("a later start stage is capped below the species' adult length", () => {
+    expect(startLengthCm({ startCm: 74 }, defaultParams)).toBe(74);
+    expect(startLengthCm({ startCm: 74, species: "roach" }, defaultParams)).toBeCloseTo(defaultParams.prey.roach.maxLengthCm * 0.85);
+    expect(startLengthCm({ startEgg: true, species: "roach" }, defaultParams)).toBe(1.2);
+  });
+
+  it("a perch player's lunge never targets a pike", () => {
+    const sim = mk("perch");
+    const pl = sim.addPlayer(30);
+    const small = sim.addPike(8);
+    small.pos = { x: pl.pos.x + 0.3, y: pl.pos.y, z: pl.pos.z };
+    expect(lungeTargets(sim, pl).some((t) => t.kind === "pike")).toBe(false);
+  });
+
+  it("a walker stays level on the bottom", () => {
+    SPECIES.testWalker = { ...SPECIES.perch!, id: "testWalker", locomotion: "walker" };
+    try {
+      expect(isWalker("testWalker")).toBe(true);
+      expect(isWalker("perch")).toBe(false);
+      const sim = mk("testWalker");
+      const pl = sim.addPlayer(10);
+      pl.pitch = 0.5;
+      walkOnBottom(pl, sim.world);
+      expect(pl.pitch).toBe(0);
+      expect(pl.pos.y).toBeCloseTo(sim.world.bottomY(pl.pos.x, pl.pos.z) + 0.015);
+    } finally {
+      delete SPECIES.testWalker;
+    }
+  });
+});

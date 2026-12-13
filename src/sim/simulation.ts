@@ -7,6 +7,8 @@ import { homingInput, lungeCandidate, PLAYER_AIM_S, PLAYER_HOMING_MAX } from "./
 import { NURSERY_END_CM, NURSERY_PREY_FRAC, gameGrow, nurseryGrow } from "./nursery";
 import { makeRivalMemory, pickHome, rivalInput } from "./rival";
 import { speciesParams } from "../species/apply";
+import { eatsPike, eatsPrey } from "../species/diet";
+import { isWalker, walkOnBottom } from "../species/walk";
 import { presetSettings, type SimSettings } from "./settings";
 import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
@@ -575,6 +577,7 @@ export class Simulation {
         if (this.chill && this.isHuman(pk)) pk.health = Math.max(pk.health, 0.5); // hunger never kills in chill
         stepPike(pk, input, this.env.tempC, dt, this.paramsFor(pk), this.bioScale);
         if (this.world.shape === "river") this.drift(pk.pos, dt * this.nurseryDrift(pk));
+        if (this.isHuman(pk) && isWalker(this.settings.species)) walkOnBottom(pk, this.world);
       }
       if (this.arcade && this.isHuman(pk) && pk.alive && pk.health < 1 && condition(pk, this.p) >= 0.8)
         pk.health = Math.min(1, pk.health + ARCADE_HEAL_PER_S * dt);
@@ -588,7 +591,7 @@ export class Simulation {
         pk.deathCause = "starvation";
         this.events.push({ type: "death", pikeId: pk.id, cause: "starvation", t: this.time });
       }
-      const leaping = this.arcade && pk.alive && this.isHuman(pk) && (this.extras.angler?.hookedId ?? -1) !== pk.id && leapStep(this, pk, dt, true);
+      const leaping = this.arcade && pk.alive && this.isHuman(pk) && !isWalker(this.settings.species) && (this.extras.angler?.hookedId ?? -1) !== pk.id && leapStep(this, pk, dt, true);
       if (leaping) this.world.confineXZ(pk.pos);
       else this.world.confine(pk.pos, 0.1);
       if (this.arcade && pk.alive && !leaping) this.extras.afterPikeStep(this, pk, starting, dt, (p) => this.landed(p));
@@ -764,8 +767,10 @@ export class Simulation {
     const mouth = v3(pk.pos.x + f.x * L * 0.5, pk.pos.y + f.y * L * 0.5, pk.pos.z + f.z * L * 0.5);
     if (this.tyrant && this.tyrantHit(pk, mouth, reach, f)) return;
     if (this.arcade && this.isHuman(pk) && this.strikeExtras(pk, mouth, reach, f)) return;
+    const human = this.isHuman(pk);
     for (const prey of this.prey) {
       if (!prey.alive || dist(prey.pos, mouth) > reach) continue;
+      if (human && !eatsPrey(this.settings.species, prey.kind, prey.lengthCm, pk.lengthCm)) continue;
       const spec = this.p.prey[prey.kind];
       const escape =
         clamp(preySpeed(prey) / (spec.burstBL * (prey.lengthCm / 100)), 0, 1) * k.escapeSpeedWeight + prey.alert * k.escapeAlertWeight;
@@ -780,6 +785,7 @@ export class Simulation {
     for (const other of this.pikes) {
       if (!other.alive || other.id === pk.id || dist(other.pos, mouth) > reach) continue;
       if (this.tyrant?.id === other.id) continue; // nobody eats the tyrant
+      if (human && !eatsPike(this.settings.species)) continue; // a perch or roach player does not eat pike
       // nobody eats you in chill; only the active hunter gets to scare you
       const scaring = this.chill && this.isHuman(other) && this.hunter?.id === pk.id && this.hunter.targetId === other.id;
       if (this.chill && this.isHuman(other) && !scaring) continue;

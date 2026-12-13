@@ -1,4 +1,5 @@
 import { angleDiff, clamp, dot, forward, norm, sub, v3, type Vec3 } from "./math";
+import { eatsPike, eatsPrey } from "../species/diet";
 import { pikeSenses } from "./sensing";
 import { preySpeed } from "./prey";
 import type { PikeInput, PikeState } from "./pike";
@@ -58,8 +59,11 @@ export function lungeTargets(sim: Simulation, pk: PikeState): LungeTarget[] {
     scored.push({ t, score: cosAngle * 1.0 - (distance / range) * 0.5 });
   };
 
-  for (const prey of sim.prey) if (prey.alive) consider(prey.id, "prey", prey.pos, preySpeed(prey), prey.lengthCm);
-  for (const o of sim.pikes) if (o.alive && o !== pk) consider(o.id, "pike", o.pos, o.speed, o.lengthCm);
+  const human = sim.isHuman(pk);
+  const species = sim.settings.species;
+  for (const prey of sim.prey)
+    if (prey.alive && (!human || eatsPrey(species, prey.kind, prey.lengthCm, pk.lengthCm))) consider(prey.id, "prey", prey.pos, preySpeed(prey), prey.lengthCm);
+  if (!human || eatsPike(species)) for (const o of sim.pikes) if (o.alive && o !== pk) consider(o.id, "pike", o.pos, o.speed, o.lengthCm);
   if (sim.arcade && sim.isHuman(pk)) {
     const lure = sim.extras.lureLive();
     if (lure) consider(lure.id, "lure", lure.pos, 0.9, LURE_LENGTH_CM);

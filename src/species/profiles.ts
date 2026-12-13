@@ -42,7 +42,7 @@ export const PERCH: SpeciesProfile = {
   label: "Perch",
   locomotion: "swimmer",
   base: "perch",
-  maxPreyFrac: 0.4,
+  maxPreyFrac: 0.5,
   diet: ["roach", "rudd", "perch"],
   huntedByPike: true,
   startCm: 10,
@@ -54,7 +54,8 @@ export const ROACH: SpeciesProfile = {
   label: "Roach",
   locomotion: "swimmer",
   base: "roach",
-  maxPreyFrac: 0.2,
+  // wide enough for the nursery schools (up to half its length); past the nursery its diet allows only fry
+  maxPreyFrac: 0.5,
   diet: [],
   huntedByPike: true,
   startCm: 10,
@@ -65,4 +66,9 @@ export const SPECIES: Record<string, SpeciesProfile> = { pike: PIKE, perch: PERC
 
 export function speciesOf(id: string | undefined): SpeciesProfile {
   return (id !== undefined && SPECIES[id]) || PIKE;
+}
+
+/** The fish model and skin a species is drawn with (the base sim kind, or the pike). */
+export function skinOf(id: string | undefined): PreyKind | "pike" {
+  return speciesOf(id).base ?? "pike";
 }

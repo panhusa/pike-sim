@@ -1,4 +1,5 @@
 import { MILESTONE_TEXT, type MilestoneId } from "../sim/milestones";
+import { SPECIES, speciesOf } from "../species/profiles";
 import type { LifeSummary } from "../sim/lifecycle";
 import type { DangerPreset, DeathMode } from "../sim/settings";
 import type { MapShape } from "../sim/world";
@@ -29,6 +30,8 @@ export interface NewLifeConfig {
   startCm?: number;
   /** which save slot of the chosen water this life goes into */
   slot: SlotNo;
+  /** the species you play (src/species/profiles.ts); absent: pike */
+  species?: string;
 }
 
 const START_AS: [string, string][] = [
@@ -50,6 +53,12 @@ function startSelect(): HTMLSelectElement {
 export function startChoice(value: string): { startEgg: boolean; startCm?: number } {
   const cm = Number(value);
   return value === "egg" || !Number.isFinite(cm) ? { startEgg: true } : { startEgg: false, startCm: cm };
+}
+
+function speciesSelect(): HTMLSelectElement {
+  const sel = h("select", {});
+  for (const sp of Object.values(SPECIES)) sel.append(h("option", { value: sp.id, textContent: sp.label }));
+  return sel;
 }
 
 function growthSelect(): HTMLSelectElement {
@@ -157,7 +166,7 @@ function milestoneList(ids: MilestoneId[]): HTMLElement {
 export function lifeLine(sim: Simulation): string {
   const pk = sim.player();
   if (!pk) return "";
-  return `${pk.sex === "male" ? "Male" : "Female"} pike, ${pk.lengthCm.toFixed(1)} cm, ${pk.ageDays.toFixed(0)} days old`;
+  return `${pk.sex === "male" ? "Male" : "Female"} ${speciesOf(sim.settings.species).label.toLowerCase()}, ${pk.lengthCm.toFixed(1)} cm, ${pk.ageDays.toFixed(0)} days old`;
 }
 
 function newLifeForm(onNew: (c: NewLifeConfig) => void, slots: SlotSummary[], defaultSeed?: number): HTMLElement {
@@ -184,6 +193,7 @@ function newLifeForm(onNew: (c: NewLifeConfig) => void, slots: SlotSummary[], de
   const play = playSelect();
   const growth = growthSelect();
   const start = startSelect();
+  const speciesSel = speciesSelect();
   const slotSel = h("select", {});
   const slotsOf = (): SlotSummary[] => slots.filter((x) => x.map === (map.value === "river" ? "river" : "lake"));
   const fillSlots = (): void => {
@@ -216,9 +226,10 @@ function newLifeForm(onNew: (c: NewLifeConfig) => void, slots: SlotSummary[], de
       growthMul: Number(growth.value) || 1,
       ...startChoice(start.value),
       slot: (Number(slotSel.value) || 1) as SlotNo,
+      ...(speciesSel.value === "pike" ? {} : { species: speciesSel.value }),
     });
   });
-  return h("div", { className: "form" }, h("label", {}, "Play ", play), h("label", {}, "Water ", map), h("label", {}, "Slot ", slotSel), h("label", {}, "Start as ", start), h("label", {}, "Growth ", growth), danger, h("label", {}, "Seed ", seed), go);
+  return h("div", { className: "form" }, h("label", {}, "Play ", play), h("label", {}, "Species ", speciesSel), h("label", {}, "Water ", map), h("label", {}, "Slot ", slotSel), h("label", {}, "Start as ", start), h("label", {}, "Growth ", growth), danger, h("label", {}, "Seed ", seed), go);
 }
 
 export interface OnlineHandlers {
