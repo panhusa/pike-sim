@@ -146,8 +146,8 @@ describe("host and guest", () => {
     await expect(joined(lb)).rejects.toThrow(/full/);
   });
 
-  it("protocol 2 (larva update: bream/tench, tyrant/heron/otter events and extras)", () => {
-    expect(PROTOCOL_VERSION).toBe(2);
+  it("protocol 3 (European species: eel, wels, crayfish and more; 2: larva update, bream/tench, tyrant/heron/otter events and extras)", () => {
+    expect(PROTOCOL_VERSION).toBe(3);
   });
 
   it("a guest on another version is told to refresh, not that the lake is full", async () => {

@@ -357,7 +357,7 @@ export function showDeath(
   hd: DeathHandlers,
 ): void {
   const cause =
-    s.cause === "eaten" ? `Eaten by a ${Math.round(s.byLengthCm ?? 0)} cm pike` : s.cause === "caught" ? "Caught by an angler" : s.cause === "heron" ? "Speared by a heron" : s.cause === "otter" ? "Caught by an otter" : "Starved";
+    s.cause === "eaten" ? `Eaten by a ${Math.round(s.byLengthCm ?? 0)} cm pike` : s.cause === "caught" ? "Caught by an angler" : s.cause === "heron" ? "Speared by a heron" : s.cause === "otter" ? "Caught by an otter" : s.cause === "predator" ? "Bitten by a big fish" : "Starved";
   const kids: Node[] = [
     h("h1", { textContent: "Your pike died" }),
     p(cause),

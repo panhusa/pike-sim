@@ -5,6 +5,7 @@ import type { PikeState } from "./pike";
 import { preyDetectionRate } from "./sensing";
 import type { World } from "./world";
 import { weightG } from "./biology";
+import { hugBottom, isBottomHugger, isCrawler, stepCrawler } from "./euroSpecies";
 
 export interface PreyState {
   id: number;
@@ -23,6 +24,8 @@ export interface PreyState {
   homeDepth: number;
   coverTarget: Vec3 | null;
   forageTarget: Vec3 | null;
+  /** predators (euroSpecies): seconds until the next bite */
+  strikeCd?: number;
 }
 
 export function spawnPrey(
@@ -117,6 +120,7 @@ export function stepPrey(
 ): boolean {
   if (!f.alive) return false;
   const spec = p.prey[f.kind];
+  if (isCrawler(spec)) return stepCrawler(f, pikes, env, world, dt, rng, p, noticeOf);
   const L = f.lengthCm / 100;
   // Cold slows everything; fish are poikilotherms.
   const thermal = clamp(0.4 + 0.6 * (env.tempC / 15), 0.3, 1.2);
@@ -262,6 +266,7 @@ export function stepPrey(
   f.vel = v3(f.vel.x + (targetVel.x - f.vel.x) * k, f.vel.y + (targetVel.y - f.vel.y) * k, f.vel.z + (targetVel.z - f.vel.z) * k);
   f.pos = add(f.pos, scale(f.vel, dt));
   world.confine(f.pos, 0.1);
+  if (isBottomHugger(spec) && f.fleeTime <= 0) hugBottom(f, world, dt);
   return bolted;
 }
 
