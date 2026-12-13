@@ -235,7 +235,7 @@ describe("fish model v2 and skins", () => {
     expect(depth("perch")).toBeGreaterThan(0.19);
   });
   it("SKINS: six species, pike spots pale on olive, perch bars, silver roach", () => {
-    expect(Object.keys(SKINS).sort()).toEqual(["bream", "perch", "pike", "roach", "rudd", "tench"]);
+    expect(Object.keys(SKINS).sort()).toEqual(["asp", "bream", "burbot", "eel", "perch", "pike", "roach", "rudd", "ruffe", "tench", "wels", "zander"]);
     expect(SKINS.pike.pattern).toBe("spots");
     expect(SKINS.perch.pattern).toBe("bars");
     const lum = (hex: string) => new THREE.Color(hex).getHSL({ h: 0, s: 0, l: 0 }).l;
