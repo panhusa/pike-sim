@@ -5,24 +5,17 @@ import { defaultParams } from "./sim/params";
 import { angleDiff, clamp } from "./sim/math";
 import { continueAsOffspring, lifeSummary, offspringOptions } from "./sim/lifecycle";
 import { MILESTONE_TEXT } from "./sim/milestones";
-import { tooFullFor, type PikeInput, type PikeState } from "./sim/pike";
+import type { PikeInput, PikeState } from "./sim/pike";
 import { restBlockers, restFor } from "./sim/rest";
 import { parseSave, toSaveFile } from "./sim/save";
 import { Minimap } from "./ui/minimap";
 import { presetSettings, type SimSettings } from "./sim/settings";
 import type { MapShape } from "./sim/world";
 import { placePlayerNearPrey, Simulation, type SimEvent } from "./sim/simulation";
-import { lungeTargets, type LungeTarget } from "./sim/lunge";
 import { AdaptiveResolution, stepPlan } from "./ui/frameBudget";
 import { GameSession } from "./ui/gameSession";
-import { nextHint, HINT_TEXT, TOUCH_HINT_TEXT } from "./ui/hints";
-import { computeMarks, renderMarks } from "./ui/markers";
 import { BurstOutcomes, catchText } from "./ui/outcome";
 import { hideOverlay, showDeath, showLoading, showOnlineDeath, showPause, showStart, type NewLifeConfig } from "./ui/screens";
-import { NetHost } from "./net/host";
-import { awaitWelcome, NetGuest } from "./net/guest";
-import { cleanName, makeRoomCode, normaliseRoomCode, PROTOCOL_VERSION } from "./net/protocol";
-import { hostRoom, joinRoom } from "./net/transport";
 import { isTouchDevice, loadControlMode, mountTouchControls, requestMotionPermission, saveControlMode, type ControlMode, type TouchControls, type TouchInput } from "./ui/touch";
 import { persistDeath, persistNewLife } from "./ui/policy";
 import { browserStorage, type SaveStore } from "./ui/storage";
@@ -31,7 +24,10 @@ import { GamepadInput, type PadState } from "./ui/gamepad";
 import { openPadSetup, padSetupOpen } from "./ui/padSetup";
 import { BLOCKER_TEXT, MISS_TEXT, pulseStomach, say, updateHud } from "./ui/hud";
 import { Steering } from "./ui/steering";
-import { SessionRecorder } from "./ui/recorder";
+import { RecControl } from "./ui/recControl";
+import { OnlineHud } from "./ui/onlineHud";
+import { updateHunting } from "./ui/huntingHud";
+import { joinLake, loadName, onlinePlayers, openLake, saveName, waitFor, type Net } from "./net/lobby";
 import { EGG_LENGTH_CM, placeInWeedBed, startLengthCm } from "./sim/nursery";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -40,38 +36,8 @@ const overlay = $("overlay");
 const query = new URLSearchParams(location.search);
 
 // --- session recorder: F9 (or ?rec=1) records video + a JSON log of inputs and play, F9 again saves both ---
-const rec = new SessionRecorder();
-const recMouse = { dx: 0, dy: 0 };
-let recMode = "";
-let recLastInput: PikeInput = { throttle: 0, yawRate: 0, pitchRate: 0, burst: false };
-const recBadge = Object.assign(document.createElement("div"), { textContent: "● REC  (F9 to stop and save)" });
-recBadge.style.cssText = "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);color:#ff5b4f;font:600 12px system-ui;text-shadow:0 1px 3px #000;pointer-events:none;display:none;z-index:25";
-document.body.append(recBadge);
-function recStart(): void {
-  if (rec.active) return;
-  const s = sim;
-  rec.start(canvas, {
-    url: location.href,
-    userAgent: navigator.userAgent,
-    screen: [innerWidth, innerHeight, devicePixelRatio],
-    touch: touchOn,
-    pad: GamepadInput.first()?.id ?? null,
-    gfx: { ...gfx },
-    settings: s ? { ...s.settings } : null,
-    mouseSens: steer.mouseSens,
-    invertMouse: steer.invertMouse,
-  });
-  recBadge.style.display = "block";
-  say("Recording: F9 to stop and save", 2500);
-}
-async function recStop(): Promise<void> {
-  if (!rec.active) return;
-  recBadge.style.display = "none";
-  const r = await rec.stop();
-  if (r) say(r.video ? "Saved pike-….json and .webm to Downloads" : "Saved pike-….json to Downloads (no video in this browser)", 4000);
-}
-addEventListener("error", (e) => rec.event("error", { message: e.message, at: `${e.filename}:${e.lineno}` }));
-addEventListener("unhandledrejection", (e) => rec.event("error", { message: String(e.reason) }));
+const rec = new RecControl();
+const recStart = (): void => rec.start(canvas, { sim, touch: touchOn, gfx, steer });
 const debug = query.get("debug") === "1";
 let shadowsLabel = "";
 const saveStorage = browserStorage();
@@ -135,25 +101,9 @@ addEventListener("pointerdown", () => game.audio.unlock());
 addEventListener("touchstart", () => game.audio.unlock(), { passive: true });
 
 // --- multiplayer: null in single player ---
-type Net = { kind: "host"; host: NetHost } | { kind: "guest"; guest: NetGuest };
 let net: Net | null = null;
-const NAME_KEY = "pike.name.v1";
-function loadName(): string {
-  try {
-    return localStorage.getItem(NAME_KEY) ?? `Pike${Math.floor(100 + Math.random() * 900)}`;
-  } catch {
-    return "Pike";
-  }
-}
 let myName = loadName();
-function saveName(n: string): void {
-  myName = cleanName(n);
-  try {
-    localStorage.setItem(NAME_KEY, myName);
-  } catch {
-    /* storage blocked */
-  }
-}
+const onlineHud = new OnlineHud($("room"), $("board"), $("tags"));
 
 type Mode = "menu" | "loading" | "playing" | "paused" | "dead";
 let mode: Mode = "menu";
@@ -195,7 +145,7 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyH") toggleKeys();
   if (e.code === "F9") {
     e.preventDefault();
-    if (rec.active) void recStop();
+    if (rec.active) void rec.stop();
     else recStart();
   }
   if (e.code === "KeyN") say(minimap.toggle() ? "Minimap on (N)" : "Minimap off (N)");
@@ -219,8 +169,8 @@ canvas.addEventListener("mousedown", () => {
 });
 addEventListener("mousemove", (e) => {
   if (mode !== "playing" || document.pointerLockElement !== canvas) return;
-  recMouse.dx += e.movementX;
-  recMouse.dy += e.movementY;
+  rec.mouse.dx += e.movementX;
+  rec.mouse.dy += e.movementY;
   steer.mouseMove(e.movementX, e.movementY, sim?.player() ?? undefined);
 });
 canvas.addEventListener("click", () => {
@@ -261,7 +211,7 @@ function stickContext(): { yaw: number; pitch: number; camYaw: number } | undefi
 }
 
 function playerInput(pl: PikeState): PikeInput {
-  return (recLastInput = playerInputRaw(pl));
+  return (rec.lastInput = playerInputRaw(pl));
 }
 
 function playerInputRaw(pl: PikeState): PikeInput {
@@ -292,18 +242,10 @@ function handleEvent(e: SimEvent, s: Simulation, pl: PikeState): void {
   if (!("pikeId" in e) || e.pikeId !== pl.id) return;
   sayOutcome(outcomes.push(e), s); // one line per burst: outcomes are buffered until the burst is over
 }
-/** Sim events about the player (or the hunter after them) go into the recording. */
-function recSimEvent(e: Simulation["events"][number], pl: PikeState): void {
-  const r = e as unknown as Record<string, unknown>;
-  const mine = r.pikeId === pl.id || r.targetId === pl.id || e.type === "milestone";
-  if (!mine) return;
-  const { t, type: _type, ...rest } = r;
-  rec.event(`sim-${e.type}`, { ...rest, simT: Math.round((t as number) * 100) / 100 });
-}
 
 function drainEvents(s: Simulation, pl: PikeState): void {
   for (; eventCursor < s.events.length; eventCursor++) {
-    if (rec.active) recSimEvent(s.events[eventCursor]!, pl);
+    rec.simEvent(s.events[eventCursor]!, pl);
     handleEvent(s.events[eventCursor]!, s, pl);
   }
   if (s.events.length < eventCursor) eventCursor = s.events.length; // buffer was trimmed
@@ -459,45 +401,16 @@ function newLife(settings: SimSettings, seed: number): void {
 
 // --- multiplayer flow ---
 async function hostGame(name: string, map: MapShape = "lake", chill = true, growthMul = 1, start: { startEgg: boolean; startCm?: number } = { startEgg: false }): Promise<void> {
-  saveName(name);
-  let code = makeRoomCode();
-  let t;
-  try {
-    t = await hostRoom(code);
-  } catch {
-    code = makeRoomCode(); // the code may be taken: one retry with a fresh one
-    t = await hostRoom(code).catch((e: unknown) => {
-      throw new Error(`Could not open a lake (${e instanceof Error ? e.message : "no connection"}). Check your internet connection.`);
-    });
-  }
-  const s = new Simulation({ seed: Math.floor(Math.random() * 1e9), settings: { ...presetSettings("gentle", "permadeath", defaultParams), map, chill, big: true, growthMul, ...start } });
-  const hpl = s.addPlayer(startLengthCm(s.settings, s.p));
-  s.arcade = true;
-  placeStart(s, hpl);
-  const host = new NetHost(s, t, code);
-  host.hostName = myName;
+  myName = saveName(name);
+  const { host, sim: s, code } = await openLake(myName, { map, chill, growthMul, start, place: placeStart });
   net = { kind: "host", host };
   pendingPermission = motionPermission();
   void enter(s).then((ok) => ok && say(`Your code is ${code}. Friends join with it.`, 12000));
 }
 
 async function joinGame(name: string, rawCode: string): Promise<void> {
-  saveName(name);
-  const code = normaliseRoomCode(rawCode);
-  if (!code) throw new Error("A lake code is 5 letters and digits");
-  const t = await joinRoom(code).catch((e: unknown) => {
-    console.warn("join failed", e);
-    throw new Error(e instanceof Error && /code/.test(e.message) ? e.message : "Could not reach that lake. Check the code, and that the host still has the game open.");
-  });
-  let guest: NetGuest;
-  try {
-    const w = await awaitWelcome(t, myName, PROTOCOL_VERSION);
-    guest = new NetGuest(t, w);
-    await waitFor(() => guest.ready, 10000, "The host did not send the lake");
-  } catch (e) {
-    t.close();
-    throw e;
-  }
+  myName = saveName(name);
+  const { guest, code } = await joinLake(myName, rawCode);
   guest.onClosed = () => {
     if (net?.kind !== "guest") return;
     leaveOnline();
@@ -508,25 +421,11 @@ async function joinGame(name: string, rawCode: string): Promise<void> {
   void enter(guest.sim).then((ok) => ok && say(`Joined lake ${code}`));
 }
 
-function waitFor(cond: () => boolean, ms: number, msg: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t0 = performance.now();
-    const tick = (): void => {
-      if (cond()) return resolve();
-      if (performance.now() - t0 > ms) return reject(new Error(msg));
-      setTimeout(tick, 100);
-    };
-    tick();
-  });
-}
-
 function leaveOnline(): void {
   if (net?.kind === "host") net.host.close();
   if (net?.kind === "guest") net.guest.close();
   net = null;
-  $("room").textContent = "";
-  $("board").replaceChildren();
-  $("tags").replaceChildren();
+  onlineHud.clear();
   enterToken++; // drop a scene still compiling for this lake
   view?.dispose();
   view = null;
@@ -712,77 +611,15 @@ function simulate(s: Simulation, pl: PikeState, frameDt: number): string {
   return blockedText;
 }
 
-const marksEl = $("marks");
-const hintEl = $("hint");
-function updateHunting(s: Simulation, pl: PikeState, v: PikeScene, playing: boolean): void {
-  if (!playing || !pl.alive) {
-    renderMarks(marksEl, []);
-    touch?.setStrikeReady(false);
-    hintEl.textContent = "";
-    return;
-  }
-  const targets = lungeTargets(s, pl);
-  const pp = s.paramsFor(pl);
-  const tooFull = (t: LungeTarget): boolean => {
-    const grams = t.kind === "prey" ? s.prey.find((f) => f.id === t.id)?.weight : t.kind === "pike" ? s.pikes.find((k) => k.id === t.id)?.weight : undefined;
-    return grams !== undefined && tooFullFor(pl, grams, pp);
-  };
-  const marks = computeMarks(targets, (p) => v.project(p), 5, { tooFull });
-  renderMarks(marksEl, marks);
-  const strikeReady = marks.some((m) => m.tone === "strike"); // the rings, the hint and the Strike glow agree
-  touch?.setStrikeReady(strikeReady);
-  const hint = nextHint({
-    done: s.playerHintsDone,
-    stillTime: pl.stillTime,
-    inCover: s.world.coverAt(pl.pos) >= s.p.rest.minCover,
-    hasStrikeMark: strikeReady,
-  });
-  hintEl.textContent = hint ? (touchOn ? TOUCH_HINT_TEXT : HINT_TEXT)[hint] : "";
-}
 
-// --- multiplayer HUD: lake code, leaderboard, name tags over other players ---
-function onlinePlayers(): { pikeId: number; name: string; score: number }[] {
-  if (net?.kind === "host") return net.host.players();
-  if (net?.kind === "guest") return net.guest.players;
-  return [];
-}
+const huntEls = { marks: $("marks"), hint: $("hint") };
 function playerName(pikeId: number): string | null {
-  return onlinePlayers().find((p) => p.pikeId === pikeId)?.name ?? null;
+  return onlinePlayers(net).find((p) => p.pikeId === pikeId)?.name ?? null;
 }
-let boardAcc = 0;
 function updateOnlineHud(s: Simulation, pl: PikeState, v: PikeScene): void {
-  const players = onlinePlayers();
-  const tags = $("tags");
-  const want: HTMLElement[] = [];
-  for (const p of players) {
-    if (p.pikeId === pl.id) continue;
-    const pk = s.pikes.find((k) => k.id === p.pikeId);
-    if (!pk || !pk.alive) continue;
-    const at = v.project({ x: pk.pos.x, y: pk.pos.y + (pk.lengthCm / 100) * 0.25 + 0.05, z: pk.pos.z });
-    if (!at.visible) continue;
-    const d = document.createElement("div");
-    d.className = "tag";
-    d.textContent = `${p.name} · ${Math.round(pk.lengthCm)} cm`;
-    d.style.left = `${at.x}px`;
-    d.style.top = `${at.y}px`;
-    want.push(d);
-  }
-  tags.replaceChildren(...want);
-  boardAcc -= 1;
-  if (boardAcc > 0) return;
-  boardAcc = 15; // the board text changes slowly: rebuild a few times a second
-  $("room").textContent = net?.kind === "host" ? `Lake ${net.host.code} · ${players.length} player${players.length === 1 ? "" : "s"}` : `Online · ${players.length} players`;
-  const rows = [...players].sort((a, b) => b.score - a.score).map((p) => {
-    const r = document.createElement("div");
-    if (p.pikeId === pl.id) r.className = "me";
-    const n = document.createElement("span");
-    n.textContent = p.pikeId === pl.id ? `${p.name} (you)` : p.name;
-    const sc = document.createElement("b");
-    sc.textContent = (p.pikeId === pl.id ? game.points : p.score).toLocaleString("en");
-    r.append(n, sc);
-    return r;
-  });
-  $("board").replaceChildren(...rows);
+  const players = onlinePlayers(net);
+  const label = net?.kind === "host" ? `Lake ${net.host.code} · ${players.length} player${players.length === 1 ? "" : "s"}` : `Online · ${players.length} players`;
+  onlineHud.update(players, s, pl, v, label, game.points);
 }
 
 let adaptiveRes: AdaptiveResolution | null = null;
@@ -801,40 +638,6 @@ function probeQuality(dt: number): void {
   gfx = next; // not saved: an automatic drop is re-measured next session
   view.setGfx(gfx);
   adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio());
-}
-/** One recorder sample (REC_HZ): the pike, what the player asked for, the camera and the frame rate. */
-function recFrame(s: Simulation, pl: PikeState, frameDt: number): void {
-  if (mode !== recMode) {
-    rec.event("mode", { mode });
-    recMode = mode;
-  }
-  if (!rec.due() || !view) return;
-  const r2 = (v: number): number => Math.round(v * 100) / 100;
-  const r3 = (v: number): number => Math.round(v * 1000) / 1000;
-  const held = [...keys].filter((k) => /^(Key[WASDFRQE]|Arrow|Shift|Space)/.test(k));
-  rec.sample({
-    mode,
-    pos: [r2(pl.pos.x), r2(pl.pos.y), r2(pl.pos.z)],
-    floor: r2(s.world.bottomY(pl.pos.x, pl.pos.z)),
-    yaw: r3(pl.yaw),
-    pitch: r3(pl.pitch),
-    wantYaw: r3(steer.wantYaw),
-    wantPitch: r3(steer.wantPitch),
-    speed: r2(pl.speed),
-    lengthCm: r2(pl.lengthCm),
-    energy: Math.round(pl.energy),
-    burst: pl.burstTimeLeft > 0,
-    lock: pl.lockId,
-    in: { th: r2(recLastInput.throttle), yr: r2(recLastInput.yawRate), pr: r2(recLastInput.pitchRate), b: recLastInput.burst },
-    mouse: [recMouse.dx, recMouse.dy],
-    keys: held,
-    pad: pad.connected ? { turn: r2(pad.turn), pitch: r2(pad.pitch), th: r2(pad.throttle), rest: pad.rest } : null,
-    touch: touchIn ? { yr: r2(touchIn.yawRate), pr: r2(touchIn.pitchRate), th: r2(touchIn.throttle) } : null,
-    cam: { mode: view.rig.mode, zoom: r2(view.rig.zoom), orbit: r2(view.rig.orbit), pos: [r2(view.rig.position.x), r2(view.rig.position.y), r2(view.rig.position.z)] },
-    fps: frameDt > 0 ? Math.round(1 / frameDt) : 0,
-    quality: gfx.quality,
-  });
-  recMouse.dx = recMouse.dy = 0;
 }
 
 let last = performance.now();
@@ -907,7 +710,7 @@ function frame(now: number): void {
       autosave(true);
     }
     drainEvents(sim, pl);
-    if (rec.active) recFrame(sim, pl, frameDt);
+    rec.frame({ mode, sim, pl, view, frameDt, keys, pad, touchIn, gfx, steer });
     if (mode === "playing" && !pl.alive) die();
     if (firstRender) performance.mark("pike:render0");
     view.render(pl, sim.time, sim.env, frameDt, { yaw: angleDiff(steer.wantYaw, pl.yaw), pitch: steer.wantPitch - pl.pitch });
@@ -921,7 +724,7 @@ function frame(now: number): void {
     game.frame(frameDt, sim, pl, view, mode === "playing" && !restText.startsWith("Resting")); // no hunter clock during rest
     const dbgText = debug ? `  ·  ×${TIME_SCALES[timeScaleIdx]}  ·  step ${stepMs.toFixed(2)} ms  ·  ${fpsShown.toFixed(0)} fps  ·  ${view?.drawCalls ?? 0} calls  ·  ${gfx.quality}${shadowsLabel}` : "";
     updateHud(sim, pl, restText, dbgText);
-    updateHunting(sim, pl, view, mode === "playing");
+    updateHunting(sim, pl, view, mode === "playing", huntEls, touch, touchOn);
     if (net) updateOnlineHud(sim, pl, view);
     const showing = mode === "playing" || mode === "paused";
     if (showing && minimap.visible) {
