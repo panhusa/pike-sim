@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { skinOf } from "../species/profiles";
+import { crustaceanGeometryFor } from "./crustacean";
 import type { PikeState } from "../sim/pike";
 import { yolkFrac } from "../sim/nursery";
 import { len } from "../sim/math";
@@ -126,7 +128,13 @@ export function buildFish(
   const tmp = new THREE.Object3D();
   const fishMats: THREE.MeshStandardMaterial[] = [];
   const details = fishDetails(ctx.gfx.quality);
-  const pikeGeo = { hero: buildFishModel("pike", DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
+  // humans are drawn as their species (the start screen's Species), rival pike always as pike
+  const humanSkin = skinOf(ctx.sim.settings.species) as FishSpecies;
+  // a crayfish or crab player is drawn with the crustacean model (vertex colours, no tail wag or outline)
+  const humanCrawler = humanSkin !== "pike" && isCrawler(ctx.sim.p.prey[humanSkin as PreyKind]);
+  const crawlerGeo = humanCrawler ? crustaceanGeometryFor(humanSkin) : null;
+  const pikeGeo = { hero: crawlerGeo ?? buildFishModel(humanSkin, DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
+  const humanGeo = crawlerGeo ?? (humanSkin === "pike" ? pikeGeo.rival : buildFishModel(humanSkin, DETAIL.high));
   // stylised outlines (camera layer OUTLINE_LAYER); fish geometry is unit length, so thickness is a body-length share
   const pikeOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: pikeUniforms, instanced: false });
   const preyOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: preyUniforms, instanced: true });
@@ -179,13 +187,24 @@ export function buildFish(
   /** isPlayer: the local player (hero detail); human: any player's pike (player colouring, not the darker rival tint). */
   const ensurePike = (pk: PikeState, isPlayer: boolean, human = isPlayer): THREE.Mesh => {
     let m = pikeMeshes.get(pk.id);
+    if (!m && human && crawlerGeo) {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.05, envMap, envMapIntensity: 1 });
+      fishMats.push(mat);
+      applyWater(mat, ctx);
+      m = new THREE.Mesh(crawlerGeo, mat);
+      m.name = isPlayer ? "player crawler" : "crawler";
+      m.rotation.order = "YZX";
+      m.frustumCulled = false;
+      pikeMeshes.set(pk.id, m);
+      ctx.scene.add(m);
+    }
     if (!m) {
       const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
       fishMats.push(mat);
       addTailWag(mat, pikeUniforms, false);
-      applyFishSkin(mat, ctx, "pike", human ? 1 : RIVAL_TINT, 0);
+      applyFishSkin(mat, ctx, human ? humanSkin : "pike", human ? 1 : RIVAL_TINT, 0);
       applyWater(mat, ctx);
-      m = new THREE.Mesh(isPlayer ? pikeGeo.hero : pikeGeo.rival, mat);
+      m = new THREE.Mesh(isPlayer ? pikeGeo.hero : human ? humanGeo : pikeGeo.rival, mat);
       m.name = isPlayer ? "player pike" : "pike";
       m.rotation.order = "YZX";
       m.frustumCulled = false;
@@ -222,7 +241,7 @@ export function buildFish(
         mesh.position.set(pk.pos.x, pk.pos.y, pk.pos.z);
         mesh.rotation.set(0, -pk.yaw, pk.pitch);
         mesh.scale.setScalar(pk.lengthCm / 100);
-        if (mesh.geometry !== pikeGeo.hero) {
+        if (mesh.geometry !== pikeGeo.hero && !(humanSkin !== "pike" && ctx.sim.isHuman(pk))) {
           // rival pike: coarse model when far, never hidden by distance (three's compile() traverses hidden meshes too,
           // so the start-up shader compile does not depend on this)
           const geo = pk === player || fishLod(pk.pos, pk.lengthCm, view) === "near" ? pikeGeo.rival : pikeGeo.rivalFar;
@@ -288,6 +307,7 @@ export function buildFish(
       pikeGeo.hero.dispose();
       pikeGeo.rival.dispose();
       pikeGeo.rivalFar.dispose();
+      if (humanGeo !== pikeGeo.rival && humanGeo !== pikeGeo.hero) humanGeo.dispose();
       envMap.dispose();
       pikeOutline.dispose();
       preyOutline.dispose();

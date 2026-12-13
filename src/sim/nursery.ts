@@ -7,6 +7,7 @@ import { clamp } from "./math";
 import { weightG } from "./biology";
 import type { PikeState } from "./pike";
 import type { Params } from "./params";
+import { speciesOf } from "../species/profiles";
 
 /** Hatchling length (cm) when a life starts from the egg. */
 export const EGG_LENGTH_CM = 1.2;
@@ -58,8 +59,12 @@ export function yolkFrac(lengthCm: number): number {
 }
 
 /** Length a new human pike starts at: the hatchling for an egg start, else the chosen "Start as" length (default the 22 cm young pike). */
-export function startLengthCm(settings: { startEgg?: boolean; startCm?: number }, p: Params): number {
-  return settings.startEgg ? EGG_LENGTH_CM : (settings.startCm ?? p.pike.startLengthCm);
+export function startLengthCm(settings: { startEgg?: boolean; startCm?: number; species?: string }, p: Params): number {
+  if (settings.startEgg) return EGG_LENGTH_CM;
+  const cm = settings.startCm ?? p.pike.startLengthCm;
+  // a later stage never starts past 85% of the species' adult length (a 74 cm roach does not exist)
+  const sp = speciesOf(settings.species);
+  return sp.base ? Math.min(cm, p.prey[sp.base].maxLengthCm * 0.85) : cm;
 }
 
 interface EggWorld {
