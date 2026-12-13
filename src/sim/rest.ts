@@ -63,11 +63,11 @@ export function restFor(sim: Simulation, bioSeconds: number): RestStop {
   const player = sim.player();
   if (!player) return { reason: "death" };
   const floor = sim.p.rest.hungerStopCondition;
-  const report = coarseAdvance(sim, bioSeconds, { player: "resting", onThreat: "stop" }, () => condition(player, sim.p) < floor);
+  const report = coarseAdvance(sim, bioSeconds, { player: "resting", onThreat: "stop" }, () => condition(player, sim.paramsFor(player)) < floor);
   if (report.playerDied) return { reason: "death" };
   if (report.threatRivalId !== null) {
     placeThreat(sim, report.threatRivalId);
     return { reason: "threat", rivalId: report.threatRivalId };
   }
-  return condition(player, sim.p) < floor ? { reason: "hunger" } : { reason: "done" };
+  return condition(player, sim.paramsFor(player)) < floor ? { reason: "hunger" } : { reason: "done" };
 }

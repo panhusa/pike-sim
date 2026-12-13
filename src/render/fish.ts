@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { skinOf } from "../species/profiles";
+import { crustaceanGeometryFor } from "./crustacean";
 import type { PikeState } from "../sim/pike";
 import { yolkFrac } from "../sim/nursery";
 import { len } from "../sim/math";
@@ -129,8 +130,11 @@ export function buildFish(
   const details = fishDetails(ctx.gfx.quality);
   // humans are drawn as their species (the start screen's Species), rival pike always as pike
   const humanSkin = skinOf(ctx.sim.settings.species) as FishSpecies;
-  const pikeGeo = { hero: buildFishModel(humanSkin, DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
-  const humanGeo = humanSkin === "pike" ? pikeGeo.rival : buildFishModel(humanSkin, DETAIL.high);
+  // a crayfish or crab player is drawn with the crustacean model (vertex colours, no tail wag or outline)
+  const humanCrawler = humanSkin !== "pike" && isCrawler(ctx.sim.p.prey[humanSkin as PreyKind]);
+  const crawlerGeo = humanCrawler ? crustaceanGeometryFor(humanSkin) : null;
+  const pikeGeo = { hero: crawlerGeo ?? buildFishModel(humanSkin, DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
+  const humanGeo = crawlerGeo ?? (humanSkin === "pike" ? pikeGeo.rival : buildFishModel(humanSkin, DETAIL.high));
   // stylised outlines (camera layer OUTLINE_LAYER); fish geometry is unit length, so thickness is a body-length share
   const pikeOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: pikeUniforms, instanced: false });
   const preyOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: preyUniforms, instanced: true });
@@ -183,6 +187,17 @@ export function buildFish(
   /** isPlayer: the local player (hero detail); human: any player's pike (player colouring, not the darker rival tint). */
   const ensurePike = (pk: PikeState, isPlayer: boolean, human = isPlayer): THREE.Mesh => {
     let m = pikeMeshes.get(pk.id);
+    if (!m && human && crawlerGeo) {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.05, envMap, envMapIntensity: 1 });
+      fishMats.push(mat);
+      applyWater(mat, ctx);
+      m = new THREE.Mesh(crawlerGeo, mat);
+      m.name = isPlayer ? "player crawler" : "crawler";
+      m.rotation.order = "YZX";
+      m.frustumCulled = false;
+      pikeMeshes.set(pk.id, m);
+      ctx.scene.add(m);
+    }
     if (!m) {
       const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
       fishMats.push(mat);
@@ -292,6 +307,7 @@ export function buildFish(
       pikeGeo.hero.dispose();
       pikeGeo.rival.dispose();
       pikeGeo.rivalFar.dispose();
+      if (humanGeo !== pikeGeo.rival && humanGeo !== pikeGeo.hero) humanGeo.dispose();
       envMap.dispose();
       pikeOutline.dispose();
       preyOutline.dispose();

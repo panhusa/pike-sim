@@ -1,3 +1,4 @@
+import { weightG } from "./biology";
 import { environmentAt, type Environment } from "./environment";
 import { clamp, dist, dot, forward, norm, Rng, sub, v3, type Vec3 } from "./math";
 import { defaultParams, isArcadeOnly, type Params, type PreyKind } from "./params";
@@ -263,7 +264,23 @@ export class Simulation {
     const sex: Sex = this.rng.next() < this.p.pike.maleFraction ? "male" : "female";
     const pk = this.addPike(lengthCm, undefined, sex);
     this.playerId = pk.id;
+    this.fitSpeciesWeight(pk);
     return pk;
+  }
+
+  /** A human of another species starts at that species' weight for its length (pike: unchanged). */
+  private fitSpeciesWeight(pk: PikeState): void {
+    if (this.settings.species && this.settings.species !== "pike") pk.weight = weightG(pk.lengthCm, speciesParams(this.p, this.settings.species).pike.lengthWeight); // independent of arcade, which the game turns on after adding the player
+  }
+
+  /** Game growth from one catch for a human, by its species' body; other species stop at their adult length. */
+  private humanGrow(pk: PikeState, preyCm: number): void {
+    const pp = this.paramsFor(pk);
+    gameGrow(pk, preyCm, this.settings.growthMul ?? 1, pp);
+    if (this.settings.species && this.settings.species !== "pike" && pk.lengthCm > pp.pike.maxLengthCm[pk.sex]) {
+      pk.lengthCm = pp.pike.maxLengthCm[pk.sex];
+      pk.weight = weightG(pk.lengthCm, pp.pike.lengthWeight);
+    }
   }
 
   /**
@@ -498,6 +515,7 @@ export class Simulation {
     const sex: Sex = this.rng.next() < this.p.pike.maleFraction ? "male" : "female";
     const pk = this.addPike(lengthCm, undefined, sex);
     this.humanIds.add(pk.id);
+    this.fitSpeciesWeight(pk);
     return pk;
   }
 
@@ -578,9 +596,9 @@ export class Simulation {
         if (this.chill && this.isHuman(pk)) pk.health = Math.max(pk.health, 0.5); // hunger never kills in chill
         stepPike(pk, input, this.env.tempC, dt, this.paramsFor(pk), this.bioScale);
         if (this.world.shape === "river") this.drift(pk.pos, dt * this.nurseryDrift(pk));
-        if (this.isHuman(pk) && isWalker(this.settings.species)) walkOnBottom(pk, this.world);
+        if (this.isHuman(pk) && isWalker(this.settings.species)) walkOnBottom(pk, this.world, dt);
       }
-      if (this.arcade && this.isHuman(pk) && pk.alive && pk.health < 1 && condition(pk, this.p) >= 0.8)
+      if (this.arcade && this.isHuman(pk) && pk.alive && pk.health < 1 && condition(pk, this.paramsFor(pk)) >= 0.8)
         pk.health = Math.min(1, pk.health + ARCADE_HEAL_PER_S * dt);
       if (before > 0 && pk.burstTimeLeft <= 0) {
         if (!this.hadOutcome.has(pk.id)) this.events.push({ type: "strike-empty", pikeId: pk.id, t: this.time });
@@ -734,7 +752,7 @@ export class Simulation {
     this.hadOutcome.add(pk.id);
     pk.stomachG += Math.min(FROG.grams, Math.max(stomachRoom(pk, this.p), 0.1)); // a small stomach takes what it can; the catch still scores a full frog
     this.events.push({ type: "capture", pikeId: pk.id, preyId: frog.id, kind: "frog", grams: FROG.grams, lengthCm: FROG.lengthCm, t: this.time });
-    if (this.isHuman(pk)) gameGrow(pk, FROG.lengthCm, this.settings.growthMul ?? 1, this.p);
+    if (this.isHuman(pk)) this.humanGrow(pk, FROG.lengthCm);
     return true;
   }
 
@@ -755,7 +773,7 @@ export class Simulation {
     const grams = Math.min(bug.grams, Math.max(stomachRoom(pk, this.p), 0.1));
     pk.stomachG += grams;
     this.events.push({ type: "capture", pikeId: pk.id, preyId: bug.id, kind: "insect", grams, lengthCm: 2, t: this.time });
-    if (this.arcade && this.isHuman(pk)) nurseryGrow(pk, 2, this.settings.growthMul ?? 1, this.p);
+    if (this.arcade && this.isHuman(pk)) nurseryGrow(pk, 2, this.settings.growthMul ?? 1, this.paramsFor(pk));
   }
 
   private resolveStrikes(pk: PikeState): void {
@@ -780,7 +798,7 @@ export class Simulation {
       if (grams === null) continue;
       prey.alive = false;
       this.events.push({ type: "capture", pikeId: pk.id, preyId: prey.id, kind: prey.kind, grams, lengthCm: prey.lengthCm, t: this.time });
-      if (this.arcade && this.isHuman(pk)) gameGrow(pk, prey.lengthCm, this.settings.growthMul ?? 1, this.p);
+      if (this.arcade && this.isHuman(pk)) this.humanGrow(pk, prey.lengthCm);
       return;
     }
 
@@ -814,7 +832,7 @@ export class Simulation {
       other.killedBy = pk.id;
       other.killedByLengthCm = pk.lengthCm;
       this.events.push({ type: "capture", pikeId: pk.id, preyId: other.id, kind: "pike", grams, lengthCm: other.lengthCm, t: this.time });
-      if (this.arcade && this.isHuman(pk)) gameGrow(pk, other.lengthCm, this.settings.growthMul ?? 1, this.p);
+      if (this.arcade && this.isHuman(pk)) this.humanGrow(pk, other.lengthCm);
       this.events.push({ type: "death", pikeId: other.id, cause: "eaten", byPikeId: pk.id, t: this.time });
       return;
     }

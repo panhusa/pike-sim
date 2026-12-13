@@ -12,7 +12,7 @@ import type { CullView } from "./cull";
 import { applyWater } from "./water";
 
 type Look = { shell: number; claw: number; crab: boolean; clawSize: number };
-const LOOKS: Record<string, Look> = {
+export const LOOKS: Record<string, Look> = {
   nobleCrayfish: { shell: 0x4a3a22, claw: 0x6a4a28, crab: false, clawSize: 1 },
   signalCrayfish: { shell: 0x5a3a24, claw: 0xb8582a, crab: false, clawSize: 1.3 },
   mittenCrab: { shell: 0x6a6a3a, claw: 0x8a8a52, crab: true, clawSize: 1 },
@@ -59,6 +59,9 @@ export function buildCrustaceanGeometry(look: Look): THREE.BufferGeometry {
   box.dispose();
   return g;
 }
+
+/** A crawler kind's model (unit length along +X), e.g. for a player who plays a crayfish. */
+export const crustaceanGeometryFor = (kind: string): THREE.BufferGeometry => buildCrustaceanGeometry(LOOKS[kind] ?? LOOKS.nobleCrayfish!);
 
 const MAX_PER_KIND = 80;
 

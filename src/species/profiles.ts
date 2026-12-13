@@ -62,7 +62,54 @@ export const ROACH: SpeciesProfile = {
   mul: { speed: 0.85, burst: 0.8, turn: 1.4, vision: 0.7 },
 };
 
-export const SPECIES: Record<string, SpeciesProfile> = { pike: PIKE, perch: PERCH, roach: ROACH };
+/** A swimmer tuned from an existing sim kind. */
+const fish = (base: PreyKind, label: string, maxPreyFrac: number, diet: PreyKind[] | "any", mul: SpeciesProfile["mul"], huntedByPike = true): SpeciesProfile => ({
+  id: base,
+  label,
+  locomotion: "swimmer",
+  base,
+  maxPreyFrac,
+  diet,
+  huntedByPike,
+  startCm: 10,
+  mul,
+});
+
+/** A bottom-walker (see walk.ts): small fish it ambushes from the lakebed, fry, and other crawlers. */
+const crawler = (base: PreyKind, label: string): SpeciesProfile => ({
+  id: base,
+  label,
+  locomotion: "walker",
+  base,
+  maxPreyFrac: 0.5,
+  diet: ["roach", "rudd", "perch", "ruffe", "nobleCrayfish", "signalCrayfish", "mittenCrab"],
+  huntedByPike: true,
+  startCm: 6,
+  mul: { speed: 0.5, burst: 0.45, turn: 1.5, vision: 0.4 },
+});
+
+// Peaceful fish (roach-like) live on fry and insects past the nursery; their gape is wide only so the
+// nursery schools (up to half their length) are edible.
+const PEACEFUL = { speed: 0.85, burst: 0.8, turn: 1.4, vision: 0.7 };
+
+export const SPECIES: Record<string, SpeciesProfile> = {
+  pike: PIKE,
+  perch: PERCH,
+  roach: ROACH,
+  rudd: fish("rudd", "Rudd", 0.5, [], PEACEFUL),
+  bream: fish("bream", "Bream", 0.5, [], { speed: 0.7, burst: 0.6, turn: 1.1, vision: 0.7 }),
+  tench: fish("tench", "Tench", 0.5, [], { speed: 0.5, burst: 0.55, turn: 1.2, vision: 0.6 }),
+  ruffe: fish("ruffe", "Ruffe", 0.5, [], { speed: 0.7, burst: 0.75, turn: 1.3, vision: 0.6 }),
+  zander: fish("zander", "Zander", 0.4, ["roach", "rudd", "perch", "ruffe", "bream"], { speed: 1, burst: 0.9, turn: 1, vision: 1.2 }),
+  asp: fish("asp", "Asp", 0.35, ["roach", "rudd", "ruffe", "bream"], { speed: 1.2, burst: 1.05, turn: 1, vision: 1.1 }),
+  burbot: fish("burbot", "Burbot", 0.45, ["ruffe", "perch", "roach", "eel", "nobleCrayfish", "signalCrayfish", "mittenCrab"], { speed: 0.6, burst: 0.7, turn: 1, vision: 0.6 }),
+  eel: fish("eel", "Eel", 0.3, ["ruffe", "roach", "nobleCrayfish", "signalCrayfish", "mittenCrab"], { speed: 0.7, burst: 0.6, turn: 1.2, vision: 0.5 }),
+  // the wels eats anything that fits, pike included
+  wels: fish("wels", "Wels catfish", 0.5, "any", { speed: 0.6, burst: 0.6, turn: 0.8, vision: 0.5 }, false),
+  nobleCrayfish: crawler("nobleCrayfish", "Noble crayfish"),
+  signalCrayfish: crawler("signalCrayfish", "Signal crayfish"),
+  mittenCrab: crawler("mittenCrab", "Mitten crab"),
+};
 
 export function speciesOf(id: string | undefined): SpeciesProfile {
   return (id !== undefined && SPECIES[id]) || PIKE;
