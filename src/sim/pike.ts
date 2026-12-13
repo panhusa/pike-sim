@@ -12,7 +12,7 @@ export interface PikeInput {
 }
 
 export type Sex = "male" | "female";
-export type DeathCause = "starvation" | "eaten" | "caught" | "heron" | "otter" | "predator";
+export type DeathCause = "starvation" | "eaten" | "caught" | "heron" | "otter" | "predator" | "plague";
 
 export interface PikeState {
   id: number;

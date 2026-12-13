@@ -46,6 +46,8 @@ export class GameSession {
   private hunterId: number | null = null;
   /** the heron stalking us, known from events: its stab reads "Speared!", not "Bitten!" */
   private heronId: number | null = null;
+  /** Cohorts whose egg losses to signal crayfish were already announced. */
+  private eggNews = new Set<number>();
   /** the otter chasing us, known from events */
   private otterId: number | null = null;
   /** the Old Tyrant after us, known from events */
@@ -140,6 +142,10 @@ export class GameSession {
         this.audio.bitten();
         this.juice.flash("rgba(220,30,30,.55)");
         this.juice.shake(14, 0.45);
+        if (e.cause === "plague") {
+          this.juice.showBanner("Crayfish plague!", left <= 1 ? "One more dose and you're done. Keep away from signal crayfish!" : `${left} hearts left. Signal crayfish carry it: keep away`, "danger", 2600);
+          return;
+        }
         const speared = e.byPikeId === this.heronId;
         const pike = !speared && e.byPikeId !== this.otterId; // heron and otter hits are "hits", not bites
         this.juice.showBanner(speared ? "Speared!" : "Bitten!", left <= 1 ? `One more ${pike ? "bite" : "hit"} and you're done. Get away!` : `${left} hearts left. Burst away!`, "danger", 2200);
@@ -152,6 +158,11 @@ export class GameSession {
         this.juice.flash("rgba(120,110,120,.55)");
         this.juice.shake(8, 0.3);
         this.juice.showBanner("Chased off!", "It got you. In Chill nothing hurts, but your combo is gone", "danger", 2600);
+        return;
+      case "eggs-eaten":
+        if (this.eggNews.has(e.cohortId)) return;
+        this.eggNews.add(e.cohortId);
+        this.juice.showBanner("Signal crayfish at your eggs", "Invasive crayfish are eating part of your clutch", "danger", 3500);
         return;
       case "heron-warn":
         if (e.pikeId !== pl.id) return;

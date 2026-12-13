@@ -12,6 +12,7 @@ import { eatsPike, eatsPrey } from "../species/diet";
 import { isWalker, walkOnBottom } from "../species/walk";
 import { presetSettings, type SimSettings } from "./settings";
 import { EURO_STOCK, stepPredators } from "./euroSpecies";
+import { crayfishDay, nobleStockFactor, signalDensity, stepCrayfish } from "./crayfish";
 import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
 import { cohortsDay, stepSpawning, type Cohort, type SpawnState } from "./spawning";
@@ -36,8 +37,9 @@ export type SimEvent =
   | { type: "milestone"; id: MilestoneId; t: number }
   | ExtraEvent
   | LeapEvent
-  | { type: "bitten"; pikeId: number; byPikeId: number; health: number; t: number }
-  | { type: "scared"; pikeId: number; byId: number; cause: "pike" | "heron" | "otter" | "predator" | "tyrant"; t: number }
+  | { type: "bitten"; pikeId: number; byPikeId: number; health: number; cause?: "plague"; t: number }
+  | { type: "scared"; pikeId: number; byId: number; cause: "pike" | "heron" | "otter" | "predator" | "tyrant" | "plague"; t: number }
+  | { type: "eggs-eaten"; cohortId: number; count: number; t: number }
   | { type: "hunter-start"; hunterId: number; targetId: number; lengthCm: number; t: number }
   | { type: "hunter-end"; hunterId: number; targetId: number; outcome: NonNullable<Hunter["outcome"]>; t: number }
   | { type: "tyrant-start"; tyrantId: number; targetId: number; lengthCm: number; t: number }
@@ -151,7 +153,7 @@ export class Simulation {
   /** Biological seconds per simulation second: the calendar runs faster than locomotion. */
   readonly bioScale: number;
   /** Carrying capacity per species (individuals), derived from initial stocking. */
-  private capacity = new Map<PreyKind, number>();
+  capacity = new Map<PreyKind, number>();
 
   constructor(opts: SimOptions = {}, restore?: SimState) {
     this.p = opts.params ?? defaultParams;
@@ -331,7 +333,7 @@ export class Simulation {
    * Game: a heron's stab or an otter's bite on a human. Chill: a scare. Otherwise one heart; the last
    * heart kills with `deathCause = cause`.
    */
-  hurtPlayer(pk: PikeState, cause: "heron" | "otter" | "predator", byId: number): void {
+  hurtPlayer(pk: PikeState, cause: "heron" | "otter" | "predator" | "plague", byId: number): void {
     if (!pk.alive) return;
     if (this.chill) return this.scare(pk, byId, cause);
     if (pk.health > ARCADE_BITE + 0.01) {
@@ -339,7 +341,7 @@ export class Simulation {
       pk.energy = this.paramsFor(pk).pike.energyMax; // adrenaline, as after a pike's bite
       pk.burstCooldown = 0;
       pk.stillTime = 0;
-      this.events.push({ type: "bitten", pikeId: pk.id, byPikeId: byId, health: pk.health, t: this.time });
+      this.events.push({ type: "bitten", pikeId: pk.id, byPikeId: byId, health: pk.health, ...(cause === "plague" ? { cause } : {}), t: this.time });
       return;
     }
     pk.alive = false;
@@ -348,7 +350,7 @@ export class Simulation {
   }
 
   /** Game: a threat frightened a chill player. Stops it dead; health untouched. Used by hunters, birds, otters, tyrants. */
-  scare(pk: PikeState, byId: number, cause: "pike" | "heron" | "otter" | "predator" | "tyrant"): void {
+  scare(pk: PikeState, byId: number, cause: "pike" | "heron" | "otter" | "predator" | "tyrant" | "plague"): void {
     pk.speed = 0;
     pk.burstTimeLeft = 0;
     this.events.push({ type: "scared", pikeId: pk.id, byId, cause, t: this.time });
@@ -640,7 +642,10 @@ export class Simulation {
       }
     }
 
-    if (this.arcade) stepPredators(this, live, dt);
+    if (this.arcade) {
+      stepPredators(this, live, dt);
+      stepCrayfish(this, live, dt, this.plagueExposure);
+    }
     if (this.arcade) {
       this.extras.step(this, dt);
       this.arcadeRestock(dt);
@@ -849,12 +854,15 @@ export class Simulation {
     for (const f of this.prey) growPreyDay(f, this.env.tempC, this.p);
     if (preyMortalityDay(this.prey, this.rng, this.p) > 0) this.prey = this.prey.filter((f) => f.alive);
     this.recruit();
+    if (this.arcade) crayfishDay(this);
     cohortsDay(this);
     if (this.env.season === "winter" && this.player()?.alive) this.playerSawWinter = true;
     checkMilestones(this);
   }
 
   private restockIn = 0;
+  /** Game: seconds a noble crayfish player has touched signal crayfish, by pike id (transient). */
+  private plagueExposure = new Map<number, number>();
   /**
    * Game only: keep the lake well stocked (playtests found it emptied fast, rivals eat a lot). Every few
    * seconds, while live prey are under ARCADE_STOCK x carrying capacity, a school of the scarcest kind
@@ -868,7 +876,9 @@ export class Simulation {
     let bestFill = ARCADE_STOCK;
     const roachCap = this.capacity.get("roach") ?? 0;
     const caps: [PreyKind, number][] = [...this.capacity];
-    for (const kind of Object.keys(this.p.prey) as PreyKind[]) if (isArcadeOnly(this.p.prey[kind])) caps.push([kind, Math.max(1, Math.round(roachCap * (ARCADE_ONLY_STOCK[kind] ?? 0.2)))]);
+    const noble = nobleStockFactor(signalDensity(this)); // crayfish plague keeps noble crayfish scarce
+    for (const kind of Object.keys(this.p.prey) as PreyKind[])
+      if (isArcadeOnly(this.p.prey[kind])) caps.push([kind, Math.max(1, Math.round(roachCap * (ARCADE_ONLY_STOCK[kind] ?? 0.2) * (kind === "nobleCrayfish" ? noble : 1)))]);
     for (const [kind, cap] of caps) {
       const minL = (this.p.prey[kind].lengthCm as [number, number])[0] * 0.7; // nursery babies do not count
       const fill = this.prey.filter((f) => f.alive && f.kind === kind && f.lengthCm >= minL).length / cap;
