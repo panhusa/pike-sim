@@ -21,6 +21,14 @@ describe("nextHint", () => {
   it("asks to chase when out of cover", () => expect(nextHint({ ...base, inCover: false })).toBe("hide"));
   it("prompts a strike even out of cover", () => expect(nextHint({ ...base, inCover: false, hasStrikeMark: true })).toBe("strike"));
   it("prompts a strike when a strike mark exists", () => expect(nextHint({ ...base, hasStrikeMark: true })).toBe("strike"));
+  it("tells a hunted crayfish about its tail flick, even when it knows the rest, but a green ring still comes first", () => {
+    expect(nextHint({ ...base, hunted: true, flicksTail: true })).toBe("flick");
+    expect(nextHint({ ...base, done: true, hunted: true, flicksTail: true })).toBe("flick");
+    expect(nextHint({ ...base, hasStrikeMark: true, hunted: true, flicksTail: true })).toBe("strike");
+    expect(nextHint({ ...base, hunted: true })).toBe("wait"); // a fish or a crab cannot
+    expect(nextHint({ ...base, done: true, flicksTail: true })).toBeNull();
+    expect(HINT_TEXT.flick).toMatch(/Space/);
+  });
   it("otherwise waits", () => expect(nextHint(base)).toBe("wait"));
 });
 

@@ -65,7 +65,7 @@ describe("protocol", () => {
     expect(normaliseRoomCode("ABC")).toBeNull();
     expect(normaliseRoomCode("O0O0O")).toBeNull();
   });
-  it("packs prey into 20 bytes each and back (cm / mm/s precision)", () => {
+  it("packs prey into 21 bytes each and back (cm / mm/s precision)", () => {
     const prey = [{ id: 70000, kind: "perch" as const, alive: true, lengthCm: 13.4, pos: { x: -12.345, y: -1.5, z: 30.01 }, vel: { x: 0.25, y: -0.01, z: 1.2 } }];
     const out = unpackPrey(packPrey(prey));
     expect(out).toHaveLength(1);
@@ -73,7 +73,7 @@ describe("protocol", () => {
     expect(out[0]!.kind).toBe("perch");
     expect(Math.abs(out[0]!.pos.x - -12.345)).toBeLessThan(0.006);
     expect(out[0]!.vel.z).toBeCloseTo(1.2, 3);
-    expect(packPrey(prey).byteLength).toBe(20);
+    expect(packPrey(prey).byteLength).toBe(21);
   });
   it("drops malformed or hostile messages and clamps inputs", () => {
     expect(parseGuestMsg({ t: "in", throttle: "x" })).toBeNull();
@@ -146,8 +146,8 @@ describe("host and guest", () => {
     await expect(joined(lb)).rejects.toThrow(/full/);
   });
 
-  it("protocol 3 (European species: eel, wels, crayfish and more; 2: larva update, bream/tench, tyrant/heron/otter events and extras)", () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+  it("protocol 4 (what crayfish and crabs are doing; 3: European species: eel, wels, crayfish and more; 2: larva update, bream/tench, tyrant/heron/otter events and extras)", () => {
+    expect(PROTOCOL_VERSION).toBe(4);
   });
 
   it("a guest on another version is told to refresh, not that the lake is full", async () => {

@@ -5,7 +5,7 @@ import { absorptionColor, causticStrength, goldenHour, refractedSun, sunDirectio
 import { nearFade, plantCounts, tuftCount } from "../src/render/plants";
 import * as THREE from "three";
 import { SKINS, applyFishSkin, type FishSpecies } from "../src/render/fish";
-import { crustaceanGeometryFor, LOOKS } from "../src/render/crustacean";
+import { crustaceanGeometryFor, LIMB, LOOKS } from "../src/render/crustacean";
 import { ANATOMY, DETAIL, FIN, buildFishModel, profile } from "../src/render/fishModel";
 import { World } from "../src/sim/world";
 import { defaultParams } from "../src/sim/params";
@@ -324,7 +324,7 @@ describe("crustacean models", () => {
         expect(Math.abs(g.boundingBox!.min.y), `${kind} ${d}`).toBeLessThan(0.02);
         const limb = g.getAttribute("aLimb");
         const moving = new Set(Array.from({ length: limb.count }, (_, i) => limb.getZ(i)));
-        expect(moving.has(1) && moving.has(2), `${kind} ${d}`).toBe(true);
+        expect((moving.has(LIMB.leg) || moving.has(LIMB.sideLeg)) && moving.has(LIMB.claw), `${kind} ${d}`).toBe(true);
         expect(Array.from(g.getAttribute("aSurf").array as ArrayLike<number>)).toContain(1);
       }
   });
@@ -343,6 +343,28 @@ describe("crustacean models", () => {
 });
 
 describe("camera rig", () => {
+  for (const orbit of [0, 0.7, -1.4]) it(`a crayfish that shoots off backwards stays in the picture (camera turned ${orbit})`, () => {
+    const sim = new Simulation({ seed: 3 });
+    const pl = sim.addPlayer(12);
+    const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.02, 100);
+    const rig = new CameraRig(cam);
+    rig.zoom = 0.5;
+    rig.orbit = orbit;
+    const look = { yaw: 0, pitch: 0 };
+    pl.pos = { x: 0, y: -1.2, z: 0 };
+    for (let i = 0; i < 120; i++) rig.update(pl, look, sim.world, 1 / 60);
+    pl.flick = true;
+    pl.burstTimeLeft = 1.3;
+    let worst = 0;
+    for (let i = 0; i < 78; i++) {
+      pl.pos = { x: pl.pos.x - 0.9 / 60, y: -1.2, z: 0 };
+      rig.update(pl, look, sim.world, 1 / 60);
+      cam.updateMatrixWorld();
+      const q = new THREE.Vector3(pl.pos.x, pl.pos.y, pl.pos.z).project(cam);
+      worst = Math.max(worst, q.z > 1 ? 9 : Math.max(Math.abs(q.x), Math.abs(q.y)));
+    }
+    expect(worst).toBeLessThan(0.45);
+  });
   const world = new World(defaultParams.world, 1); // a real lake (the rig clamps over water)
   const pike = { pos: { x: 0, y: -2, z: 0 }, yaw: 0, pitch: 0, speed: 0, lengthCm: 22 } as never;
   const dist = (mode: CameraMode) => {
@@ -394,9 +416,9 @@ describe("camera rig", () => {
 
 describe("life particles and strike bursts", () => {
   // minimal sim stand-in: burstsFromEvents only reads pikes, prey and the lakebed height
-  const fakeSim = (pikeY: number) =>
+  const fakeSim = (pikeY: number, lengthCm = 40) =>
     ({
-      pikes: [{ id: 1, pos: { x: 0, y: pikeY, z: 0 }, yaw: 0, pitch: 0, lengthCm: 40 }],
+      pikes: [{ id: 1, pos: { x: 0, y: pikeY, z: 0 }, yaw: 0, pitch: 0, lengthCm }],
       prey: [{ id: 7, pos: { x: 2, y: -1, z: 3 } }],
       world: { bottomY: () => -3 },
     }) as unknown as Parameters<typeof burstsFromEvents>[2];
@@ -407,6 +429,13 @@ describe("life particles and strike bursts", () => {
     const r = burstsFromEvents([strike], 0, fakeSim(-1));
     expect(r.bursts.map((b) => b.kind)).toEqual(["bubbles"]);
     expect(r.bursts[0]!.pos.x).toBeCloseTo(0.2); // half a body length ahead (yaw 0 faces +x)
+  });
+  it("a small animal stirs up a small cloud; from 30 cm up it is full size", () => {
+    const size = (cm: number) => burstsFromEvents([strike], 0, fakeSim(-2.7, cm)).bursts.map((b) => b.scale);
+    expect(size(40)).toEqual([1, 1]);
+    expect(size(12)).toEqual([0.4, 0.4]);
+    expect(size(1.2)).toEqual([0.12, 0.12]); // still seen
+    expect(burstsFromEvents([capture], 0, fakeSim(-1, 6)).bursts[0]!.scale).toBeCloseTo(0.2);
   });
   it("adds silt only when the strike is near the bottom", () => {
     const r = burstsFromEvents([strike], 0, fakeSim(-2.7));

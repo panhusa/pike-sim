@@ -10,10 +10,13 @@ export interface Burst {
   kind: "silt" | "bubbles" | "scales";
   pos: Vec3;
   t0: number;
+  /** size of the cloud: 1 for a pike, less for a small animal */
+  scale: number;
 }
 
 /** Strike closer than this to the lakebed kicks up silt. */
 const SILT_CLEARANCE_M = 0.5;
+const cloudScale = (lengthCm: number): number => Math.min(1, Math.max(0.12, lengthCm / 30));
 
 type SimView = Pick<Simulation, "pikes" | "prey"> & { world: Pick<Simulation["world"], "bottomY"> };
 
@@ -33,14 +36,15 @@ export function burstsFromEvents(events: SimEvent[], fromIndex: number, sim: Sim
       const f = forward(pk.yaw, pk.pitch);
       const half = (pk.lengthCm / 100) * 0.5;
       const mouth = { x: pk.pos.x + f.x * half, y: pk.pos.y + f.y * half, z: pk.pos.z + f.z * half };
-      bursts.push({ kind: "bubbles", pos: mouth, t0: e.t });
+      const scale = cloudScale(pk.lengthCm);
+      bursts.push({ kind: "bubbles", pos: mouth, t0: e.t, scale });
       const floor = sim.world.bottomY(mouth.x, mouth.z);
-      if (pk.pos.y - floor < SILT_CLEARANCE_M) bursts.push({ kind: "silt", pos: { x: mouth.x, y: floor, z: mouth.z }, t0: e.t });
+      if (pk.pos.y - floor < SILT_CLEARANCE_M) bursts.push({ kind: "silt", pos: { x: mouth.x, y: floor, z: mouth.z }, t0: e.t, scale });
     } else if (e.type === "capture") {
       const prey = sim.prey.find((p) => p.id === e.preyId);
-      const pk = prey ? null : sim.pikes.find((p) => p.id === e.pikeId);
+      const pk = sim.pikes.find((p) => p.id === e.pikeId);
       const at = prey?.pos ?? pk?.pos;
-      if (at) bursts.push({ kind: "scales", pos: { x: at.x, y: at.y, z: at.z }, t0: e.t });
+      if (at) bursts.push({ kind: "scales", pos: { x: at.x, y: at.y, z: at.z }, t0: e.t, scale: cloudScale(pk?.lengthCm ?? 30) });
     }
   }
   return { bursts, next: events.length };
@@ -120,11 +124,17 @@ export function buildParticles(ctx: RenderCtx): {
   const bAge = new Float32Array(BURST_POOL).fill(99);
   const bLife = new Float32Array(BURST_POOL).fill(1);
   const bKind = new Uint8Array(BURST_POOL);
+  const bSize = new Float32Array(BURST_POOL).fill(1);
   let ring = 0;
   const bGeo = new THREE.BufferGeometry();
   bGeo.setAttribute("position", new THREE.BufferAttribute(bPos, 3));
   bGeo.setAttribute("color", new THREE.BufferAttribute(bCol, 4));
+  bGeo.setAttribute("aSize", new THREE.BufferAttribute(bSize, 1));
   const bMat = new THREE.PointsMaterial({ size: 0.07, map: tex, transparent: true, depthWrite: false, vertexColors: true });
+  bMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aSize;").replace("gl_PointSize = size;", "gl_PointSize = size * aSize;");
+  };
+  bMat.customProgramCacheKey = () => "burst";
   const bursts = new THREE.Points(bGeo, bMat);
   bursts.frustumCulled = false;
   const kinds: Burst["kind"][] = ["bubbles", "silt", "scales"];
@@ -143,8 +153,9 @@ export function buildParticles(ctx: RenderCtx): {
       if (b.kind === "bubbles") [vx, vy, vz] = [Math.cos(a) * 0.15 * r, 0.5 + rng() * 0.5, Math.sin(a) * 0.15 * r];
       else if (b.kind === "silt") [vx, vy, vz] = [Math.cos(a) * (0.3 + r * 0.5), 0.05 + rng() * 0.25, Math.sin(a) * (0.3 + r * 0.5)];
       else [vx, vy, vz] = [Math.cos(a) * 0.25 * r, (rng() - 0.6) * 0.2, Math.sin(a) * 0.25 * r];
-      bPos.set([b.pos.x + vx * 0.08, b.pos.y + Math.abs(vy) * 0.02, b.pos.z + vz * 0.08], i * 3);
-      bVel.set([vx, vy, vz], i * 3);
+      bPos.set([b.pos.x + vx * 0.08 * b.scale, b.pos.y + Math.abs(vy) * 0.02 * b.scale, b.pos.z + vz * 0.08 * b.scale], i * 3);
+      bVel.set([vx * b.scale, vy * b.scale, vz * b.scale], i * 3);
+      bSize[i] = b.scale;
       bAge[i] = 0;
       bLife[i] = BURST_LIFE[b.kind] * (0.7 + rng() * 0.3);
       bKind[i] = k;
@@ -203,7 +214,7 @@ export function buildParticles(ctx: RenderCtx): {
         bAge[i]! += dt;
         const k = kinds[bKind[i]!]!;
         if (k === "bubbles") {
-          bVel[o + 1] = bVel[o + 1]! + 0.6 * dt; // buoyant, accelerating up
+          bVel[o + 1] = bVel[o + 1]! + 0.6 * bSize[i]! * dt; // buoyant, accelerating up
           bPos[o]! += Math.sin(timeS * 9 + i) * 0.05 * dt;
         } else {
           const drag = Math.exp(-(k === "silt" ? 2.2 : 1.2) * dt);
@@ -224,6 +235,7 @@ export function buildParticles(ctx: RenderCtx): {
       }
       (bGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       (bGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      if (r.bursts.length) (bGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
     },
     dispose() {
       ctx.scene.remove(snow, glints, bursts);

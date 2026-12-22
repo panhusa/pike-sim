@@ -31,14 +31,14 @@ describe("European freshwater species", () => {
     for (const k of NEW) expect(seen.has(k), k).toBe(true);
     const back = unpackPrey(packPrey(sim.prey));
     for (const k of NEW) expect(back.some((f) => f.kind === k), k).toBe(true);
-  });
+  }, 300_000); // ten minutes of lake life: over a minute alone, more on a busy machine
   it("crayfish and crab walk on the lakebed", () => {
     const sim = make();
     run(sim, 600);
     const crawlers = sim.prey.filter((f) => isCrawler(defaultParams.prey[f.kind]));
     expect(crawlers.length).toBeGreaterThan(0);
     for (const f of crawlers) expect(f.pos.y - sim.world.bottomY(f.pos.x, f.pos.z)).toBeLessThan(0.1);
-  });
+  }, 300_000);
   it("a wels at night bites a small pike", () => {
     const sim = make(30, 0);
     const pl = sim.player()!;

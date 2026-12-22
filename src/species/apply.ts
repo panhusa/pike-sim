@@ -26,5 +26,10 @@ export function speciesParams(p: Params, speciesId: string | undefined): Params 
   body.burstTurnRateRadS *= m.turn;
   body.visionRangeM *= m.vision;
   body.maxPreyLengthFracOfBL = sp.maxPreyFrac;
+  if (sp.locomotion === "walker") {
+    // a short, slow lunge: the ring goes green only for what it covers, body lengths of burst plus the claws
+    body.lungeRangeBL = 0.5 * body.burstBL * body.burstDurationS + 0.8 * body.strikeRangeBL;
+    body.lungeMinRangeM = 0;
+  }
   return out;
 }

@@ -9,7 +9,8 @@ import { NURSERY_END_CM, NURSERY_PREY_FRAC, gameGrow, nurseryGrow } from "./nurs
 import { makeRivalMemory, pickHome, rivalInput } from "./rival";
 import { speciesParams } from "../species/apply";
 import { eatsPike, eatsPrey } from "../species/diet";
-import { isWalker, walkOnBottom } from "../species/walk";
+import { flickBack, flicksTail, isWalker, staysDown, walkOnBottom } from "../species/walk";
+import { eatsCrawlers } from "./crawlerLife";
 import { presetSettings, type SimSettings } from "./settings";
 import { EURO_STOCK, stepPredators } from "./euroSpecies";
 import { crayfishDay, nobleStockFactor, signalDensity, stepCrayfish } from "./crayfish";
@@ -88,6 +89,8 @@ export const ARCADE_ONLY_STOCK: Partial<Record<PreyKind, number>> = { bream: 0.2
 export const ARCADE_BITE = 0.34;
 /** Arcade health regained per real second while not starving (one bite back in about a minute). */
 const ARCADE_HEAL_PER_S = 0.0055;
+/** Arcade: how much a player on foot (crayfish, crab) alarms the fish it creeps up on, against a pike of its size. */
+const WALKER_NOTICE = 0.35;
 
 /**
  * Game (river): share of the current that carries a nursery-sized fish (cm). Larvae and babies shelter in
@@ -580,7 +583,7 @@ export class Simulation {
   }
 
   /** `sizes` (game nursery): baby fish lengths in cm, and a school spread to match (m). */
-  private spawnSchool(kind: PreyKind, count: number, juvenile = false, at?: Vec3, sizes?: { cm: [number, number]; spreadM: number }): void {
+  private spawnSchool(kind: PreyKind, count: number, juvenile = false, at?: Vec3, sizes?: { cm: [number, number]; spreadM: number; benthic?: boolean }): void {
     const spec = this.p.prey[kind];
     const [minL, maxL] = spec.lengthCm as [number, number];
     const id = this.nextSchool++;
@@ -593,8 +596,10 @@ export class Simulation {
           ? minL * this.rng.range(0.7, 1)
           : minL + (maxL - minL) * Math.pow(this.rng.next(), this.p.preyLife.stockSizeSkew);
       const pos = v3(centre.x + this.rng.gauss() * spread, centre.y + this.rng.gauss() * (sizes ? spread * 0.33 : 0.4), centre.z + this.rng.gauss() * spread);
-      this.world.confine(pos);
-      this.prey.push(spawnPrey(this.nextId++, kind, id, pos, L, this.p, this.rng));
+      this.world.confine(pos, sizes?.benthic ? 0.004 : undefined);
+      const f = spawnPrey(this.nextId++, kind, id, pos, L, this.p, this.rng);
+      if (sizes?.benthic) f.benthic = true;
+      this.prey.push(f);
     }
   }
 
@@ -606,6 +611,7 @@ export class Simulation {
     for (const pk of this.pikes) {
       const wasAlive = pk.alive;
       const before = pk.burstTimeLeft;
+      const flicked = pk.flick === true;
       if (pk.alive && pk.ai) {
         const h = this.hunter;
         this.inputs.set(pk.id, h && h.id === pk.id ? hunterInput(this, pk, h, dt) : rivalInput(this, pk, dt));
@@ -617,7 +623,9 @@ export class Simulation {
         // the tyrant only ever lunges at its target (and not while backing off)
         pk.lockId = ty?.id === pk.id ? (!ty.outcome && ty.phase === "charge" ? ty.targetId : null) : (lungeCandidate(this, pk)?.id ?? null);
         this.hadOutcome.delete(pk.id);
+        if (this.arcade && this.isHuman(pk) && flicksTail(this.settings.species)) pk.flick = pk.lockId === null;
       }
+      if (pk.flick) input = { throttle: 0, yawRate: 0, pitchRate: 0, burst: input.burst };
       if (pk.lockId !== null && (pk.burstTimeLeft > 0 || starting)) {
         const t = this.findLive(pk.lockId);
         if (!t) pk.lockId = null;
@@ -634,14 +642,16 @@ export class Simulation {
         pk.burstTimeLeft = Math.max(0, pk.burstTimeLeft - dt);
       } else {
         if (this.chill && this.isHuman(pk)) pk.health = Math.max(pk.health, 0.5); // hunger never kills in chill
+        const from = pk.pos;
         stepPike(pk, input, this.env.tempC, dt, this.paramsFor(pk), this.bioScale);
+        if (pk.flick) flickBack(pk, from, this.world, this.paramsFor(pk).pike.burstDurationS, dt);
         if (this.world.shape === "river") this.drift(pk.pos, dt * this.nurseryDrift(pk));
-        if (this.isHuman(pk) && isWalker(this.settings.species)) walkOnBottom(pk, this.world, dt);
+        if (this.isHuman(pk) && isWalker(this.settings.species) && !pk.flick) walkOnBottom(pk, this.world, dt, staysDown(this.settings.species));
       }
       if (this.arcade && this.isHuman(pk) && pk.alive && pk.health < 1 && condition(pk, this.paramsFor(pk)) >= 0.8)
         pk.health = Math.min(1, pk.health + ARCADE_HEAL_PER_S * dt);
       if (before > 0 && pk.burstTimeLeft <= 0) {
-        if (!this.hadOutcome.has(pk.id)) this.events.push({ type: "strike-empty", pikeId: pk.id, t: this.time });
+        if (!this.hadOutcome.has(pk.id) && !flicked) this.events.push({ type: "strike-empty", pikeId: pk.id, t: this.time });
         this.hadOutcome.delete(pk.id);
         pk.lockId = null;
       }
@@ -652,7 +662,7 @@ export class Simulation {
       }
       const leaping = this.arcade && pk.alive && this.isHuman(pk) && !isWalker(this.settings.species) && (this.extras.angler?.hookedId ?? -1) !== pk.id && leapStep(this, pk, dt, true);
       if (leaping) this.world.confineXZ(pk.pos);
-      else this.world.confine(pk.pos, 0.1);
+      else this.world.confine(pk.pos, this.isHuman(pk) && isWalker(this.settings.species) ? 0 : 0.1);
       if (this.arcade && pk.alive && !leaping) this.extras.afterPikeStep(this, pk, starting, dt, (p) => this.landed(p));
       if (pk.burstTimeLeft <= 0) this.clearAttempts(pk.id);
     }
@@ -666,13 +676,16 @@ export class Simulation {
       arr.push(f);
     }
     const live = this.pikes.filter((k) => k.alive);
-    const noticeMul = this.arcade ? this.p.arcade.preyNoticeMul : 1;
+    // something small creeping over the bed alarms fish less than a pike does
+    const noticeMul = this.arcade ? this.p.arcade.preyNoticeMul * (isWalker(this.settings.species) ? WALKER_NOTICE : 1) : 1;
     const noticeOf = (pk: PikeState): number => (this.isHuman(pk) ? noticeMul : 1);
+    const enemies = this.arcade ? this.prey.filter((f) => f.alive && eatsCrawlers(f, this.p)) : undefined;
     for (const f of this.prey) {
       if (!f.alive) continue;
       const mates = schools.get(f.schoolId) ?? [];
-      if (this.world.shape === "river" && f.alive) this.drift(f.pos, this.arcade && f.lengthCm < 6 ? dt * shelteredDrift(f.lengthCm) : dt);
-      if (stepPrey(f, mates, live, this.env, this.world, dt, this.rng, this.p, noticeOf)) {
+      // a crayfish or crab holds on to the bed; only one in mid-leap is carried
+      if (this.world.shape === "river" && !(f.crawl && f.crawl.lift <= 0)) this.drift(f.pos, this.arcade && f.lengthCm < 6 ? dt * shelteredDrift(f.lengthCm) : dt);
+      if (stepPrey(f, mates, live, this.env, this.world, dt, this.rng, this.p, noticeOf, enemies)) {
         const nearest = live.reduce((m, k) => Math.min(m, dist(k.pos, f.pos)), Infinity);
         this.events.push({ type: "bolt", preyId: f.id, pikeDistance: nearest, t: this.time });
         // Alarm spreads through the school: neighbours get a startle even without seeing the pike.
@@ -689,7 +702,7 @@ export class Simulation {
       this.arcadeRestock(dt);
       this.nurseryStock(dt);
     }
-    for (const pk of live) if (pk.alive && pk.burstTimeLeft > 0) this.resolveStrikes(pk);
+    for (const pk of live) if (pk.alive && pk.burstTimeLeft > 0 && !pk.flick) this.resolveStrikes(pk);
     for (const pk of live) if (pk.burstTimeLeft <= 0) pk.lockId = null; // a capture ends the burst inside resolveStrikes
     if (this.hunter) this.stepHunter(dt);
     this.stepHunterLeaving(dt);
@@ -955,17 +968,20 @@ export class Simulation {
       const L = h.lengthCm;
       const lo = L * NURSERY_PREY_FRAC[0];
       const hi = L * NURSERY_PREY_FRAC[1];
-      const range = Math.max(1.5, L * 0.5); // m
+      const walks = isWalker(this.settings.species);
+      const range = walks ? 1.5 : Math.max(1.5, L * 0.5); // m
       const edible = this.prey.filter((f) => f.alive && f.lengthCm >= lo * 0.7 && f.lengthCm <= L * 0.62 && Math.hypot(h.pos.x - f.pos.x, h.pos.z - f.pos.z) < range).length;
       if (edible >= 14) continue;
-      const d = clamp(L * 0.4, 0.35, 6); // m from the player
+      const d = walks ? clamp(L * 0.2, 0.2, 1.2) : clamp(L * 0.4, 0.35, 6); // m from the player: a walker is slow and sees less far
       for (let i = 0; i < 8; i++) {
         const a = this.rng.range(0, Math.PI * 2);
         const c = v3(h.pos.x + Math.cos(a) * d, h.pos.y + this.rng.range(-0.3, 0.3) * d, h.pos.z + Math.sin(a) * d);
         if (!this.world.inWater(c.x, c.z)) continue;
-        this.world.confine(c, 0.1);
+        // a walker cannot swim up to them, so its fry pick at the bed
+        if (walks) c.y = this.world.bottomY(c.x, c.z) + 0.01;
+        this.world.confine(c, walks ? 0.004 : 0.1);
         const kind = kinds[Math.floor(this.rng.next() * kinds.length)]!;
-        this.spawnSchool(kind, 10 + Math.floor(this.rng.next() * 8), false, c, { cm: [Math.max(0.4, lo), Math.max(0.6, hi)], spreadM: Math.max(0.06, L * 0.04) });
+        this.spawnSchool(kind, 10 + Math.floor(this.rng.next() * 8), false, c, { cm: [Math.max(0.4, lo), Math.max(0.6, hi)], spreadM: Math.max(0.06, L * 0.04), benthic: walks });
         break;
       }
     }

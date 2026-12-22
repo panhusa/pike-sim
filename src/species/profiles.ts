@@ -12,6 +12,8 @@ export interface SpeciesProfile {
   id: string;
   label: string;
   locomotion: Locomotion;
+  /** Walkers in the game: a crayfish flicks its tail to shoot backwards when there is nothing to grab; a crab goes sideways and never leaves the bed. */
+  gait?: "tailFlick" | "sideways";
   /** Existing sim kind this profile is tuned from (its length-weight, speeds, vision); absent for the pike itself. */
   base?: PreyKind;
   /** Largest prey as a fraction of own length (pike: 0.62). */
@@ -76,10 +78,11 @@ const fish = (base: PreyKind, label: string, maxPreyFrac: number, diet: PreyKind
 });
 
 /** A bottom-walker (see walk.ts): small fish it ambushes from the lakebed, fry, and other crawlers. */
-const crawler = (base: PreyKind, label: string): SpeciesProfile => ({
+const crawler = (base: PreyKind, label: string, gait: SpeciesProfile["gait"]): SpeciesProfile => ({
   id: base,
   label,
   locomotion: "walker",
+  gait,
   base,
   maxPreyFrac: 0.5,
   diet: ["roach", "rudd", "perch", "ruffe", "nobleCrayfish", "signalCrayfish", "mittenCrab"],
@@ -106,9 +109,9 @@ export const SPECIES: Record<string, SpeciesProfile> = {
   eel: fish("eel", "Eel", 0.3, ["ruffe", "roach", "nobleCrayfish", "signalCrayfish", "mittenCrab"], { speed: 0.7, burst: 0.6, turn: 1.2, vision: 0.5 }),
   // the wels eats anything that fits, pike included
   wels: fish("wels", "Wels catfish", 0.5, "any", { speed: 0.6, burst: 0.6, turn: 0.8, vision: 0.5 }, false),
-  nobleCrayfish: crawler("nobleCrayfish", "Noble crayfish"),
-  signalCrayfish: crawler("signalCrayfish", "Signal crayfish"),
-  mittenCrab: crawler("mittenCrab", "Mitten crab"),
+  nobleCrayfish: crawler("nobleCrayfish", "Noble crayfish", "tailFlick"),
+  signalCrayfish: crawler("signalCrayfish", "Signal crayfish", "tailFlick"),
+  mittenCrab: crawler("mittenCrab", "Mitten crab", "sideways"),
 };
 
 export function speciesOf(id: string | undefined): SpeciesProfile {

@@ -1,14 +1,15 @@
 /**
  * Multiplayer wire protocol (host-authoritative). Guests send inputs; the host runs the only simulation
- * and streams snapshots: pike as small objects, prey packed into an ArrayBuffer (~16 bytes each).
+ * and streams snapshots: pike as small objects, prey packed into an ArrayBuffer (21 bytes each).
  * Everything received is validated: a malformed or hostile message is dropped, never trusted.
  */
+import { CRAWL_MODES, type CrawlState } from "../sim/crawlerLife";
 import type { Angler, Frog, Heron, Insect, InsectKind, LureState, Otter } from "../sim/extras";
 import type { PreyKind } from "../sim/params";
 import type { SimEvent } from "../sim/simulation";
 
-/** Bump when the wire format changes (3: eel, ruffe, zander, burbot, asp, wels, crayfish and crab prey kinds; 2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
-export const PROTOCOL_VERSION = 3;
+/** Bump when the wire format changes (4: what crayfish and crabs are doing and where they face; 3: eel, ruffe, zander, burbot, asp, wels, crayfish and crab prey kinds; 2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
+export const PROTOCOL_VERSION = 4;
 export const MAX_PLAYERS = 6;
 export const SNAPSHOT_HZ = 15;
 export const INPUT_HZ = 20;
@@ -237,9 +238,9 @@ export interface FullMsg {
 }
 export type HostMsg = WelcomeMsg | SnapMsg | EventsMsg | YouMsg | FullMsg;
 
-// ---- prey packing: id u32, kind u8, alive u8, len u16 (mm), pos 3 x i16 (cm), vel 3 x i16 (mm/s) = 20 bytes ----
+// ---- prey packing: id u32, kind u8, alive + crawl mode u8, len u16 (mm), pos 3 x i16 (cm), vel 3 x i16 (mm/s), facing i8 = 21 bytes ----
 export const PREY_KINDS: PreyKind[] = ["roach", "perch", "rudd", "bream", "tench", "eel", "ruffe", "zander", "burbot", "asp", "wels", "nobleCrayfish", "signalCrayfish", "mittenCrab"];
-const PREY_BYTES = 20;
+const PREY_BYTES = 21;
 
 export interface PreyLite {
   id: number;
@@ -248,6 +249,8 @@ export interface PreyLite {
   lengthCm: number;
   pos: { x: number; y: number; z: number };
   vel: { x: number; y: number; z: number };
+  /** crayfish and crabs only */
+  crawl?: Pick<CrawlState, "mode" | "facing">;
 }
 
 const i16 = (v: number): number => Math.max(-32768, Math.min(32767, Math.round(v)));
@@ -260,7 +263,8 @@ export function packPrey(prey: readonly PreyLite[]): ArrayBuffer {
     const o = i * PREY_BYTES;
     dv.setUint32(o, f.id, true);
     dv.setUint8(o + 4, Math.max(0, PREY_KINDS.indexOf(f.kind)));
-    dv.setUint8(o + 5, 1);
+    // alive in bit 0; what a crayfish or crab is doing above it (1 + its place in CRAWL_MODES), its facing in the last byte
+    dv.setUint8(o + 5, 1 | (f.crawl ? (CRAWL_MODES.indexOf(f.crawl.mode) + 1) << 1 : 0));
     dv.setUint16(o + 6, Math.max(0, Math.min(65535, Math.round(f.lengthCm * 10))), true);
     dv.setInt16(o + 8, i16(f.pos.x * 100), true);
     dv.setInt16(o + 10, i16(f.pos.y * 100), true);
@@ -268,6 +272,7 @@ export function packPrey(prey: readonly PreyLite[]): ArrayBuffer {
     dv.setInt16(o + 14, i16(f.vel.x * 1000), true);
     dv.setInt16(o + 16, i16(f.vel.y * 1000), true);
     dv.setInt16(o + 18, i16(f.vel.z * 1000), true);
+    dv.setInt8(o + 20, f.crawl ? Math.round((Math.atan2(Math.sin(f.crawl.facing), Math.cos(f.crawl.facing)) / Math.PI) * 127) : 0);
   });
   return buf;
 }
@@ -277,13 +282,15 @@ export function unpackPrey(buf: ArrayBuffer): PreyLite[] {
   const dv = new DataView(buf);
   const out: PreyLite[] = [];
   for (let o = 0; o < buf.byteLength; o += PREY_BYTES) {
+    const mode = CRAWL_MODES[(dv.getUint8(o + 5) >> 1) - 1];
     out.push({
       id: dv.getUint32(o, true),
       kind: PREY_KINDS[dv.getUint8(o + 4)] ?? "roach",
-      alive: dv.getUint8(o + 5) === 1,
+      alive: (dv.getUint8(o + 5) & 1) === 1,
       lengthCm: dv.getUint16(o + 6, true) / 10,
       pos: { x: dv.getInt16(o + 8, true) / 100, y: dv.getInt16(o + 10, true) / 100, z: dv.getInt16(o + 12, true) / 100 },
       vel: { x: dv.getInt16(o + 14, true) / 1000, y: dv.getInt16(o + 16, true) / 1000, z: dv.getInt16(o + 18, true) / 1000 },
+      ...(mode ? { crawl: { mode, facing: (dv.getInt8(o + 20) / 127) * Math.PI } } : {}),
     });
   }
   return out;

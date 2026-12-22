@@ -19,9 +19,9 @@ const BLURB: Record<string, string> = {
   burbot: "A bottom prowler with a whisker on its chin.",
   eel: "A ribbon of muscle with a taste for crayfish.",
   wels: "The giant. Eats anything that fits, pike included.",
-  nobleCrayfish: "Walks the bottom in armour. Crayfish plague can kill it.",
+  nobleCrayfish: "Walks the bottom in armour and flees tail first. Crayfish plague can kill it.",
   signalCrayfish: "The invader with white-marked claws. It carries the plague.",
-  mittenCrab: "Eight long legs and two furry claws.",
+  mittenCrab: "Goes sideways on eight long legs, with two furry claws in front.",
 };
 export const blurbOf = (id: string): string => BLURB[id] ?? "";
 

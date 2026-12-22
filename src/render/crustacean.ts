@@ -1,12 +1,14 @@
 /**
  * Crayfish and crab (crawler prey, and the player who picks one): jointed, vertex-coloured models of unit length along
  * +X that walk on the lakebed at y = 0. Every part is a lofted tube or shell; `aLimb` (phase, weight, kind) lets the
- * vertex shader swing the legs, work the claws and sweep the feelers (see applyShell).
+ * vertex shader swing the legs, lift and work the claws, curl the tail and sweep the feelers (see applyShell).
  */
 import * as THREE from "three";
-import { len } from "../sim/math";
+import { clamp } from "../sim/math";
 import type { PreyKind } from "../sim/params";
+import { goesSideways, STAND } from "../sim/crawlerLife";
 import { isCrawler } from "../sim/euroSpecies";
+import { CrawlerPoser } from "./crawlerPose";
 import type { RenderCtx } from "./ctx";
 import { fishLod, type FishView } from "./fish";
 import { applyCaustics, applyWater } from "./water";
@@ -32,8 +34,12 @@ export const LOOKS: Record<string, Look> = {
   mittenCrab: { shell: "#64512c", dark: "#2f2712", under: "#a68f5a", claw: "#7a6638", clawTip: "#c9ba8c", crab: true, clawSize: 1 },
 };
 
-/** What a vertex belongs to, for the shader's movement. */
-const LIMB = { body: 0, leg: 1, claw: 2, feeler: 3 } as const;
+/** What a vertex belongs to, for the shader's movement. A tail vertex's weight is its distance along the tail; a sideLeg steps sideways. */
+export const LIMB = { body: 0, leg: 1, claw: 2, feeler: 3, tail: 4, sideLeg: 5 } as const;
+/** Where the tail joins the body: x, and the height of its middle line. */
+const TAIL_ROOT = { x: -0.045, y: 0.062, length: 0.46 };
+/** How far round (rad) a fully curled tail bends. */
+const TAIL_CURL = 3.2;
 /** Surface kinds for the shader: shell, glossy eye, the crab's fur. */
 const SURFACE = { shell: 0, eye: 1, fur: 2 } as const;
 
@@ -55,6 +61,8 @@ interface Paint {
   w0?: number;
   w1?: number;
   surface?: number;
+  /** claws: the shoulder they turn about */
+  hinge?: V3;
 }
 
 /** Collects grids of vertices into one geometry. */
@@ -63,6 +71,7 @@ class Mesher {
   col: number[] = [];
   limb: number[] = [];
   surf: number[] = [];
+  hinge: number[] = [];
   idx: number[] = [];
 
   grid(rows: number, cols: number, wrap: boolean, at: (u: number, v: number) => V3, p: Paint): void {
@@ -72,11 +81,13 @@ class Mesher {
     for (let r = 0; r <= rows; r++) {
       const u = r / rows;
       for (let k = 0; k < nc; k++) {
-        this.pos.push(...at(u, k / cols));
+        const q = at(u, k / cols);
+        this.pos.push(...q);
         c.copy(p.color);
         if (p.tip) c.lerp(p.tip, u);
         this.col.push(c.r, c.g, c.b);
-        this.limb.push(p.phase ?? 0, (p.w0 ?? 0) + ((p.w1 ?? 0) - (p.w0 ?? 0)) * u, p.limb ?? LIMB.body);
+        this.limb.push(p.phase ?? 0, p.limb === LIMB.tail ? Math.max(0, TAIL_ROOT.x - q[0]) : (p.w0 ?? 0) + ((p.w1 ?? 0) - (p.w0 ?? 0)) * u, p.limb ?? LIMB.body);
+        this.hinge.push(...(p.hinge ?? [0, 0, 0]));
         this.surf.push(p.surface ?? SURFACE.shell);
       }
     }
@@ -171,6 +182,7 @@ class Mesher {
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute("aLimb", new THREE.Float32BufferAttribute(this.limb, 3));
     g.setAttribute("aSurf", new THREE.Float32BufferAttribute(this.surf, 1));
+    g.setAttribute("aHinge", new THREE.Float32BufferAttribute(this.hinge, 3));
     g.setIndex(this.idx);
     g.computeVertexNormals();
     return g;
@@ -196,14 +208,14 @@ function crayfish(look: Look, detail: CrawlerDetail): THREE.BufferGeometry {
     const x = -0.045 - i * 0.058, w = 0.078 - i * 0.005, h = 0.062 - i * 0.0055, y = 0.066 - i * 0.004;
     m.shell(
       [[x, w * 0.86, h * 0.86, y], [x - 0.02, w, h, y], [x - 0.052, w * 1.03, h * 1.04, y], [x - 0.064, w * 0.97, h * 0.96, y], [x - 0.066, w * 0.7, h * 0.7, y]],
-      q.around, 1, { color: i % 2 ? shell : shell.clone().lerp(dark, 0.25), tip: dark }, 0.55,
+      q.around, 1, { color: i % 2 ? shell : shell.clone().lerp(dark, 0.25), tip: dark, limb: LIMB.tail }, 0.55,
     );
   }
   // tail fan: the telson and two paddles a side
-  m.ball([-0.445, 0.043, 0], [0.062, 0.008, 0.03], q.ball, { color: shell, tip: under });
+  m.ball([-0.445, 0.043, 0], [0.062, 0.008, 0.03], q.ball, { color: shell, tip: under, limb: LIMB.tail });
   for (const s of [1, -1]) {
-    m.ball([-0.435, 0.041, s * 0.047], [0.06, 0.007, 0.029], q.ball, { color: shell, tip: under }, -s * 0.38);
-    m.ball([-0.42, 0.038, s * 0.082], [0.057, 0.006, 0.027], q.ball, { color: shell, tip: under }, -s * 0.72);
+    m.ball([-0.435, 0.041, s * 0.047], [0.06, 0.007, 0.029], q.ball, { color: shell, tip: under, limb: LIMB.tail }, -s * 0.38);
+    m.ball([-0.42, 0.038, s * 0.082], [0.057, 0.006, 0.027], q.ball, { color: shell, tip: under, limb: LIMB.tail }, -s * 0.72);
   }
   for (const s of [1, -1]) {
     // four pairs of walking legs: up and out to the knee, then down to a point
@@ -217,7 +229,7 @@ function crayfish(look: Look, detail: CrawlerDetail): THREE.BufferGeometry {
     // the big claws: arm, wrist, palm, a fixed finger and a moving thumb with a gap between
     const k = look.clawSize;
     const at = (x: number, y: number, z: number): V3 => [0.4 + (x - 0.4) * k, 0.07 + (y - 0.07) * k, s * (0.165 + (z - 0.165) * k)];
-    const c: Paint = { color: claw, limb: LIMB.claw, phase: s > 0 ? 0 : 1.7 };
+    const c: Paint = { color: claw, limb: LIMB.claw, phase: s > 0 ? 0 : 1.7, hinge: [0.25, 0.06, s * 0.06] };
     m.tube([[0.25, 0.06, s * 0.06], [0.31, 0.074, s * 0.12], at(0.375, 0.08, 0.158), at(0.42, 0.078, 0.166)], [0.014, 0.02, 0.026 * k, 0.018 * k], q.tube, detail === "hero" ? 4 : 1, { ...c, color: shell, tip: claw, w0: 0, w1: 0.4 });
     m.tube([at(0.405, 0.076, 0.166), at(0.44, 0.077, 0.172), at(0.51, 0.077, 0.186), at(0.575, 0.077, 0.192), at(0.6, 0.077, 0.196)], [0.012 * k, 0.04 * k, 0.054 * k, 0.047 * k, 0.026 * k], q.tube + 2, detail === "hero" ? 4 : 1, { ...c, w0: 0.4, w1: 0.8 }, 0.56);
     m.tube([at(0.57, 0.077, 0.215), at(0.64, 0.077, 0.226), at(0.7, 0.075, 0.21), at(0.735, 0.073, 0.186)], [0.026 * k, 0.021 * k, 0.013 * k, 0.002], q.tube, detail === "hero" ? 4 : 1, { ...c, tip, w0: 0.8, w1: 1.1 }, 0.75);
@@ -265,11 +277,11 @@ function crab(look: Look, detail: CrawlerDetail): THREE.BufferGeometry {
       const x = 0.1 - i * 0.085, dx = 0.2 - i * 0.15, reach = i === 1 || i === 2 ? 1.12 : 0.96;
       m.leg(
         [[x, 0.085, s * 0.215], [x + dx * 0.42, 0.185, s * 0.385 * reach], [x + dx * 0.56, 0.178, s * 0.44 * reach], [x + dx * 0.9, 0.082, s * 0.575 * reach], [x + dx * 1.05, 0.0, s * 0.655 * reach]],
-        [0.03, 0.023, 0.021, 0.012], q.tube, detail, { color: shell, tip: under, limb: LIMB.leg, phase: legPhase(i, s), w0: 0, w1: 1.3 }, 0.6,
+        [0.03, 0.023, 0.021, 0.012], q.tube, detail, { color: shell, tip: under, limb: LIMB.sideLeg, phase: legPhase(i, s), w0: 0, w1: 1.3 }, 0.6,
       );
     }
     // claws held in front, wrapped in the fur mittens that give the crab its name
-    const c: Paint = { color: claw, limb: LIMB.claw, phase: s > 0 ? 0 : 1.7 };
+    const c: Paint = { color: claw, limb: LIMB.claw, phase: s > 0 ? 0 : 1.7, hinge: [0.19, 0.09, s * 0.17] };
     m.tube([[0.19, 0.09, s * 0.17], [0.25, 0.1, s * 0.27], [0.33, 0.1, s * 0.25]], [0.025, 0.036, 0.028], q.tube, detail === "hero" ? 5 : 2, { ...c, color: shell, tip: claw, w0: 0, w1: 0.4 });
     m.ball([0.39, 0.095, s * 0.2], [0.075, 0.05, 0.05], q.ball, { ...c, w0: 0.5, w1: 0.7 }, -s * 0.5);
     m.ball([0.4, 0.094, s * 0.19], [0.075, 0.056, 0.058], q.ball + 2, { ...c, color: new THREE.Color("#33260f"), surface: SURFACE.fur, w0: 0.5, w1: 0.7 }, -s * 0.5);
@@ -288,29 +300,77 @@ export const crustaceanGeometryFor = (kind: string, detail: CrawlerDetail = "nea
 
 /**
  * Shell material: walking legs, working claws and sweeping feelers in the vertex shader; mottling, pitted relief,
- * wet gloss, eyes and fur in the fragment shader. `gait` is the leg swing 0..1; instanced crawlers read it (and a
- * phase) from the `aGait` attribute instead. Apply before applyCaustics and applyWater.
+ * wet gloss, eyes and fur in the fragment shader. `own` is one animal's leg swing 0..1 and pose; instanced crawlers read
+ * them (and a phase) from the `aGait` and `aPose` attributes instead. Apply before applyCaustics and applyWater.
  */
-export function applyShell(mat: THREE.MeshStandardMaterial, ctx: Pick<RenderCtx, "uTime" | "water">, gait?: { value: number }): void {
+export interface ShellPose {
+  gait: { value: number };
+  /** claws raised, tail curled, claws at the mouth, claws open: each 0..1 (crawlerPose.ts) */
+  pose: { value: THREE.Vector4 };
+}
+export const shellPose = (): ShellPose => ({ gait: { value: 0 }, pose: { value: new THREE.Vector4(0, 0, 0, 0.2) } });
+/** One frame of an animal that is drawn on its own. */
+export function setShellPose(own: ShellPose, p: CrawlerPoser, gait: number): void {
+  own.gait.value = gait;
+  own.pose.value.set(p.raise, p.curl, p.feed, p.grip);
+}
+
+export function applyShell(mat: THREE.MeshStandardMaterial, ctx: Pick<RenderCtx, "uTime" | "water">, own?: ShellPose): void {
   mat.side = THREE.DoubleSide;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = ctx.uTime;
     shader.uniforms.uWaterLight = ctx.water.uWaterLight;
-    if (gait) shader.uniforms.uGait = gait;
+    if (own) {
+      shader.uniforms.uGait = own.gait;
+      shader.uniforms.uPose = own.pose;
+    }
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 uniform float uTime;
-${gait ? "uniform float uGait;" : "attribute vec2 aGait;"}
+${own ? "uniform float uGait;\nuniform vec4 uPose;" : "attribute vec2 aGait;\nattribute vec4 aPose;"}
 attribute vec3 aLimb;
+attribute vec3 aHinge;
 attribute float aSurf;
 varying vec3 vShell;
-varying float vSurf;`)
+varying float vSurf;
+vec2 shTurn(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
+/** Turns of a claw about its shoulder: up (z axis) and outward (y axis), from the pose; one claw feeds while the other waits. */
+vec2 shClaw(vec4 pose, float side, float ph) {
+  float bite = 0.5 + 0.5 * sin(uTime * 3.2 + ph + side * 1.57);
+  return vec2(pose.x * 0.85 - pose.z * (0.02 + 0.08 * bite), pose.x * 0.3 - pose.z * 0.55 * bite) + vec2(sin(uTime * 2.3 + side) * 0.05 * pose.x, 0.0);
+}`)
+      .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+{
+  vec4 pose = ${own ? "uPose" : "aPose"};
+  if (aLimb.z > 3.5 && aLimb.z < 4.5) objectNormal.xy = shTurn(objectNormal.xy, pose.y * ${TAIL_CURL.toFixed(3)} * aLimb.y / ${TAIL_ROOT.length.toFixed(3)});
+  else if (aLimb.z > 1.5 && aLimb.z < 2.5) {
+    float side = sign(aHinge.z);
+    vec2 turn = shClaw(pose, side, ${own ? "0.0" : "aGait.y"});
+    objectNormal.xy = shTurn(objectNormal.xy, turn.x);
+    objectNormal.xz = shTurn(objectNormal.xz, turn.y * side);
+  }
+}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vShell = position;
 vSurf = aSurf;
-float gaitAmt = ${gait ? "uGait" : "aGait.x"};
-float gaitPh = ${gait ? "0.0" : "aGait.y"};
-if (aLimb.z > 2.5) {
+float gaitAmt = ${own ? "uGait" : "aGait.x"};
+float gaitPh = ${own ? "0.0" : "aGait.y"};
+vec4 pose = ${own ? "uPose" : "aPose"};
+if (aLimb.z > 4.5) {
+  // a crab's legs reach out and pull in: it goes sideways
+  float lp = uTime * 13.0 + aLimb.x + gaitPh;
+  float swing = max(gaitAmt, 0.05);
+  transformed.z += sin(lp) * 0.075 * swing * aLimb.y;
+  transformed.y += max(0.0, cos(lp)) * 0.06 * swing * aLimb.y;
+} else if (aLimb.z > 3.5) {
+  // the tail bends into an arc under the body
+  float bend = max(pose.y, 0.02) * ${TAIL_CURL.toFixed(3)} / ${TAIL_ROOT.length.toFixed(3)};
+  float th = bend * aLimb.y;
+  float off = position.y - ${TAIL_ROOT.y.toFixed(3)};
+  float ahead = max(0.0, position.x - ${TAIL_ROOT.x.toFixed(3)});
+  transformed.x = ${TAIL_ROOT.x.toFixed(3)} + ahead - sin(th) / bend - off * sin(th);
+  transformed.y = ${TAIL_ROOT.y.toFixed(3)} - (1.0 - cos(th)) / bend + off * cos(th);
+} else if (aLimb.z > 2.5) {
   // feelers sweep slowly, the tips most
   float fw = aLimb.y * aLimb.y;
   transformed.y += sin(uTime * 1.7 + aLimb.x + gaitPh) * 0.05 * fw;
@@ -319,7 +379,13 @@ if (aLimb.z > 2.5) {
   // the arm sways; the thumb (phase + 40) opens and shuts
   float arm = aLimb.x > 20.0 ? aLimb.x - 40.0 : aLimb.x;
   transformed.y += (sin(uTime * 1.3 + arm + gaitPh) * 0.012 + 0.03 * gaitAmt) * aLimb.y;
-  if (aLimb.x > 20.0) transformed.z -= sign(position.z) * smoothstep(0.8, 1.1, aLimb.y) * (0.012 + 0.012 * sin(uTime * 0.9 + arm + gaitPh));
+  float side = sign(aHinge.z);
+  if (aLimb.x > 20.0) transformed.z -= side * smoothstep(0.7, 1.1, aLimb.y) * (0.05 * pose.w - 0.004 + 0.008 * sin(uTime * 0.9 + arm + gaitPh));
+  vec2 turn = shClaw(pose, side, gaitPh);
+  vec3 fromHinge = transformed - aHinge;
+  fromHinge.xy = shTurn(fromHinge.xy, turn.x);
+  fromHinge.xz = shTurn(fromHinge.xz, turn.y * side);
+  transformed = aHinge + fromHinge;
 } else if (aLimb.z > 0.5) {
   float lp = uTime * 11.0 + aLimb.x + gaitPh;
   float swing = max(gaitAmt, 0.06);
@@ -375,10 +441,12 @@ if (gPit > 0.0) {
   totalEmissiveRadiance += diffuseColor.rgb * uWaterLight * (0.22 + 0.5 * pow(shV, 3.0));
 }`);
   };
-  const key = gait ? "shell" : "shell|i";
+  const key = own ? "shell" : "shell|i";
   mat.customProgramCacheKey = () => key;
 }
 
+/** How far (rad) a threatening one rears up. */
+export const REAR_UP = 0.16;
 const MAX_PER_KIND = 80;
 const LODS = ["near", "far"] as const;
 
@@ -387,7 +455,7 @@ export function buildCrustaceans(ctx: RenderCtx, envMap: THREE.Texture | null = 
   applyShell(mat, ctx);
   applyCaustics(mat, ctx);
   applyWater(mat, ctx);
-  type Set = { mesh: THREE.InstancedMesh; gait: THREE.InstancedBufferAttribute };
+  type Set = { mesh: THREE.InstancedMesh; gait: THREE.InstancedBufferAttribute; pose: THREE.InstancedBufferAttribute };
   const meshes = new Map<PreyKind, Record<(typeof LODS)[number], Set>>();
   for (const kind of Object.keys(ctx.sim.p.prey) as PreyKind[]) {
     if (!isCrawler(ctx.sim.p.prey[kind])) continue;
@@ -395,43 +463,59 @@ export function buildCrustaceans(ctx: RenderCtx, envMap: THREE.Texture | null = 
       const g = crustaceanGeometryFor(kind, lod === "near" && ctx.gfx.quality !== "low" ? "near" : "far");
       const gait = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_KIND * 2), 2);
       g.setAttribute("aGait", gait);
+      const pose = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_KIND * 4), 4);
+      g.setAttribute("aPose", pose);
       const mesh = new THREE.InstancedMesh(g, mat, MAX_PER_KIND);
       mesh.name = `${kind} ${lod}`;
       mesh.frustumCulled = false;
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.count = 0;
       ctx.scene.add(mesh);
-      return { mesh, gait };
+      return { mesh, gait, pose };
     };
     meshes.set(kind, { near: make("near"), far: make("far") });
   }
   const tmp = new THREE.Object3D();
   tmp.rotation.order = "YZX";
+  /** how each one drawn holds itself, by id */
+  const posers = new Map<number, CrawlerPoser>();
+  const seen = new Set<number>();
+  let last = ctx.uTime.value;
   return {
     material: mat,
     update(view) {
+      const dt = clamp(ctx.uTime.value - last, 0, 0.1);
+      last = ctx.uTime.value;
+      seen.clear();
       for (const set of meshes.values()) for (const lod of LODS) set[lod].mesh.count = 0;
       for (const f of ctx.sim.prey) {
         const set = meshes.get(f.kind);
         const lod = set && fishLod(f.pos, f.lengthCm, view);
         if (!set || !lod) continue;
-        const { mesh, gait } = set[lod];
+        const { mesh, gait, pose } = set[lod];
         const i = mesh.count;
         if (i >= MAX_PER_KIND) continue;
         mesh.count = i + 1;
-        const sp = len(f.vel);
-        const yaw = sp > 0.01 ? Math.atan2(f.vel.z, f.vel.x) : f.wanderPhase; // rests facing wherever it last wandered
-        tmp.position.set(f.pos.x, f.pos.y, f.pos.z);
-        tmp.rotation.set(0, -yaw, 0);
-        tmp.scale.setScalar(f.lengthCm / 100);
+        const L = f.lengthCm / 100;
+        const sp = Math.hypot(f.vel.x, f.vel.z);
+        const facing = f.crawl?.facing ?? f.wanderPhase;
+        let p = posers.get(f.id);
+        if (!p) posers.set(f.id, (p = new CrawlerPoser(facing)));
+        p.step(f.crawl?.mode ?? "rest", facing, goesSideways(f.kind), dt);
+        seen.add(f.id);
+        tmp.position.set(f.pos.x, f.pos.y - L * STAND, f.pos.z); // the model stands on y = 0
+        tmp.rotation.set(0, -p.yaw, p.raise * REAR_UP);
+        tmp.scale.setScalar(L);
         tmp.updateMatrix();
         mesh.setMatrixAt(i, tmp.matrix);
-        gait.setXY(i, Math.min(1, sp / ((f.lengthCm / 100) * 1.5)), (f.id * 2.399) % 6.283);
+        gait.setXY(i, Math.min(1, sp / (L * 0.8)), (f.id * 2.399) % 6.283);
+        pose.setXYZW(i, p.raise, p.curl, p.feed, p.grip);
       }
+      if (posers.size > seen.size * 2 + 20) for (const id of posers.keys()) if (!seen.has(id)) posers.delete(id);
       for (const set of meshes.values())
         for (const lod of LODS) {
           set[lod].mesh.instanceMatrix.needsUpdate = true;
-          set[lod].gait.needsUpdate = true;
+          set[lod].gait.needsUpdate = set[lod].pose.needsUpdate = true;
         }
     },
     dispose() {

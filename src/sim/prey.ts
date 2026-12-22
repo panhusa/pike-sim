@@ -5,7 +5,8 @@ import type { PikeState } from "./pike";
 import { preyDetectionRate } from "./sensing";
 import type { World } from "./world";
 import { weightG } from "./biology";
-import { hugBottom, isBottomHugger, isCrawler, stepCrawler } from "./euroSpecies";
+import { stepCrawler, type CrawlState } from "./crawlerLife";
+import { hugBottom, isBottomHugger, isCrawler } from "./euroSpecies";
 
 export interface PreyState {
   id: number;
@@ -26,6 +27,10 @@ export interface PreyState {
   forageTarget: Vec3 | null;
   /** predators (euroSpecies): seconds until the next bite */
   strikeCd?: number;
+  /** crayfish and crabs (crawlerLife): what they are doing */
+  crawl?: CrawlState;
+  /** fry that pick at the bed itself, for a player on foot (crayfish, crab) */
+  benthic?: boolean;
 }
 
 export function spawnPrey(
@@ -117,10 +122,12 @@ export function stepPrey(
   p: Params,
   /** How conspicuous each pike is to prey (1 = natural); the arcade player is harder to notice. */
   noticeOf?: (pk: PikeState) => number,
+  /** fish that eat crayfish and crabs (only those two look at it) */
+  enemies: readonly PreyState[] = [],
 ): boolean {
   if (!f.alive) return false;
   const spec = p.prey[f.kind];
-  if (isCrawler(spec)) return stepCrawler(f, pikes, env, world, dt, rng, p, noticeOf);
+  if (isCrawler(spec)) return stepCrawler(f, pikes, enemies, env, world, dt, rng, p, noticeOf);
   const L = f.lengthCm / 100;
   // Cold slows everything; fish are poikilotherms.
   const thermal = clamp(0.4 + 0.6 * (env.tempC / 15), 0.3, 1.2);
@@ -258,15 +265,15 @@ export function stepPrey(
 
   // Bottom avoidance
   const clearance = f.pos.y - world.bottomY(f.pos.x, f.pos.z);
-  if (clearance < 0.6) desire = norm(add(desire, v3(0, (0.6 - clearance) * 2, 0)));
+  if (clearance < 0.6 && !f.benthic) desire = norm(add(desire, v3(0, (0.6 - clearance) * 2, 0)));
   if (f.pos.y > -0.3) desire = norm(add(desire, v3(0, -1, 0)));
 
   const targetVel = scale(desire, speed);
   const k = Math.min(1, response * dt);
   f.vel = v3(f.vel.x + (targetVel.x - f.vel.x) * k, f.vel.y + (targetVel.y - f.vel.y) * k, f.vel.z + (targetVel.z - f.vel.z) * k);
   f.pos = add(f.pos, scale(f.vel, dt));
-  world.confine(f.pos, 0.1);
-  if (isBottomHugger(spec) && f.fleeTime <= 0) hugBottom(f, world, dt);
+  world.confine(f.pos, f.benthic ? 0.004 : 0.1);
+  if (f.benthic || (isBottomHugger(spec) && f.fleeTime <= 0)) hugBottom(f, world, dt);
   return bolted;
 }
 

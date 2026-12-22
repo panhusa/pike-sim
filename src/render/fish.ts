@@ -10,7 +10,10 @@ import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
 import { applyCaustics, applyWater } from "./water";
 import { addTailWag, type WagUniforms } from "./fishGeometry";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
-import { applyShell, buildCrustaceans, crustaceanGeometryFor } from "./crustacean";
+import { goesSideways, STAND } from "../sim/crawlerLife";
+import { menaceDistance } from "../sim/hunter";
+import { CrawlerPoser, playerMode, sidewaysTurn } from "./crawlerPose";
+import { applyShell, buildCrustaceans, crustaceanGeometryFor, REAR_UP, setShellPose, shellPose } from "./crustacean";
 import { isCrawler } from "../sim/euroSpecies";
 import {
   PREY_FILL,
@@ -140,8 +143,20 @@ export function buildFish(
   const humanUniforms = ANATOMY[humanSkin]?.snake ? { ...pikeUniforms, uSnake: SNAKE } : pikeUniforms;
   const humanCrawler = humanSkin !== "pike" && isCrawler(ctx.sim.p.prey[humanSkin as PreyKind]);
   const crawlerGeo = humanCrawler ? crustaceanGeometryFor(humanSkin, "hero") : null;
-  /** leg swing of the crawler player, 0 standing .. 1 at full speed */
-  const crawlerGait = { value: 0 };
+  /** the crawler player's leg swing and pose, and how far a crab is turned side on */
+  const crawlerShell = shellPose();
+  const crawlerPoser = new CrawlerPoser(0);
+  const crab = humanCrawler && goesSideways(humanSkin as PreyKind);
+  let sideOn = 0;
+  let crawlerAt = ctx.uTime.value;
+  const poseCrawler = (pk: PikeState): void => {
+    const dt = Math.min(0.1, Math.max(0, ctx.uTime.value - crawlerAt));
+    crawlerAt = ctx.uTime.value;
+    const mode = playerMode(pk, menaceDistance(ctx.sim, pk));
+    crawlerPoser.step(mode, 0, crab, dt);
+    if (crab) sideOn = sidewaysTurn(sideOn, mode, dt);
+    setShellPose(crawlerShell, crawlerPoser, Math.min(1, pk.speed / ((pk.lengthCm / 100) * 0.8)));
+  };
   const pikeGeo = { hero: crawlerGeo ?? buildFishModel(humanSkin, DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
   const humanGeo = crawlerGeo ?? (humanSkin === "pike" ? pikeGeo.rival : buildFishModel(humanSkin, DETAIL.high));
   // stylised outlines (camera layer OUTLINE_LAYER); fish geometry is unit length, so thickness is a body-length share
@@ -218,7 +233,7 @@ export function buildFish(
     if (!m && human && crawlerGeo) {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05, envMap, envMapIntensity: 1 });
       fishMats.push(mat);
-      applyShell(mat, ctx, crawlerGait);
+      applyShell(mat, ctx, crawlerShell);
       applyCaustics(mat, ctx);
       applyWater(mat, ctx);
       m = new THREE.Mesh(crawlerGeo, mat);
@@ -258,7 +273,6 @@ export function buildFish(
     setTailBeat(player) {
       const L = player.lengthCm / 100;
       pikeUniforms.uFreq.value = 3 + 9 * Math.min(1, player.speed / (L * 4));
-      crawlerGait.value = Math.min(1, player.speed / (L * 1.5));
       pikeUniforms.uWag.value = 0.04 + 0.08 * Math.min(1, player.speed / (L * 3));
     },
     update(player, hidePlayer = false, view) {
@@ -275,6 +289,11 @@ export function buildFish(
         (mesh.material as THREE.MeshStandardMaterial).emissive.setHex(pk.id === tyrantId ? TYRANT_GLOW : 0x000000);
         mesh.position.set(pk.pos.x, pk.pos.y, pk.pos.z);
         mesh.rotation.set(0, -pk.yaw, pk.pitch);
+        if (crawlerGeo && mesh.geometry === crawlerGeo) {
+          if (pk === player) poseCrawler(pk);
+          mesh.position.y -= (pk.lengthCm / 100) * STAND; // the model stands on y = 0
+          mesh.rotation.set(0, -(pk.yaw + sideOn), pk.pitch + crawlerPoser.raise * REAR_UP);
+        }
         mesh.scale.setScalar(pk.lengthCm / 100);
         if (mesh.geometry !== pikeGeo.hero && !(humanSkin !== "pike" && ctx.sim.isHuman(pk))) {
           // rival pike: coarse model when far, never hidden by distance (three's compile() traverses hidden meshes too,

@@ -6,7 +6,8 @@ import * as THREE from "three";
 import { isCrawler } from "../sim/euroSpecies";
 import { defaultParams, type PreyKind } from "../sim/params";
 import { seededRng, type RenderCtx } from "./ctx";
-import { applyShell, crustaceanGeometryFor } from "./crustacean";
+import { CrawlerPoser, demoPose } from "./crawlerPose";
+import { applyShell, crustaceanGeometryFor, setShellPose, shellPose } from "./crustacean";
 import { applyFishSkin, waterEnvironment } from "./fish";
 import { addTailWag } from "./fishGeometry";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
@@ -207,13 +208,14 @@ void main() {
     t: number;
     dir: number;
   }
-  const gait = { value: 0 };
+  const shell = shellPose();
+  const poser = new CrawlerPoser(0);
   const fill = 0.3;
   const makeActor = (skin: PreyKind | "pike", dir: number): Actor => {
     const crawler = isCrawlerSkin(skin);
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.05, vertexColors: crawler, envMap, envMapIntensity: 1.15 });
     const geo = crawler ? crustaceanGeometryFor(skin, "hero") : buildFishModel(skin as FishSpecies, DETAIL.hero);
-    if (crawler) applyShell(mat, ctx, gait);
+    if (crawler) applyShell(mat, ctx, shell);
     else {
       const snake = !!ANATOMY[skin as FishSpecies].snake;
       addTailWag(mat, { uTime, uWag: { value: snake ? 0.03 : 0.028 }, uFreq: { value: snake ? 5 : 3.4 }, uSnake: { value: snake ? 1 : 0 } }, false);
@@ -320,7 +322,11 @@ void main() {
       turn += (Math.round(turn / (2 * Math.PI)) * 2 * Math.PI - turn) * Math.min(1, dt * 0.8); // drifts back to side-on
     }
     if (canvas.clientWidth !== w || canvas.clientHeight !== h) layout();
-    gait.value = actor?.crawler ? 0.25 + 0.75 * (1 - ease(actor.t / SWAP_S)) : 0;
+    if (actor?.crawler) {
+      const walking = still ? 0 : 1 - ease(actor.t / SWAP_S);
+      poser.step(still || walking > 0.1 ? "walk" : demoPose(actor.t), 0, actor.skin === "mittenCrab", dt);
+      setShellPose(shell, poser, walking);
+    }
     if (actor) {
       actor.t += still ? 1 : dt;
       pose(actor, false);

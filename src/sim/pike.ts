@@ -45,6 +45,8 @@ export interface PikeState {
   energyBalanceJ: number; // running joule balance, drained into growth/loss
   /** Present on AI-controlled rivals only. */
   ai?: RivalMemory;
+  /** Game only, a player crayfish: this burst is a tail flick, backwards. */
+  flick?: boolean;
 }
 
 export function makePike(id: number, pos: Vec3, lengthCmStart: number, p: Params, sex: Sex = "female"): PikeState {

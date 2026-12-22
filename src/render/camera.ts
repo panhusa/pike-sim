@@ -50,6 +50,8 @@ export class CameraRig {
   mode: CameraMode = "chase";
   /** distance multiplier (mouse wheel / pinch) */
   zoom = 1;
+  private readonly last = new THREE.Vector3();
+  private readonly ride = new THREE.Vector3();
   /** extra orbit angle around the fish (Q/E) */
   orbit = 0;
   private pos = new THREE.Vector3();
@@ -111,6 +113,14 @@ export class CameraRig {
       this.init = false;
       return;
     }
+
+    // a crayfish flicking backwards takes the camera along, or it would slip out of the picture
+    if (player.flick && this.init) {
+      this.ride.set(p.x, p.y, p.z).sub(this.last);
+      this.pos.add(this.ride);
+      this.target.add(this.ride);
+    }
+    this.last.set(p.x, p.y, p.z);
 
     const s = SPECS[this.mode];
     const wantYaw = player.yaw + (s.freeLook ? look.yaw : 0);

@@ -1,4 +1,5 @@
-import { angleDiff, clamp, type Vec3 } from "./math";
+import { isAfter } from "./euroSpecies";
+import { angleDiff, clamp, dist, type Vec3 } from "./math";
 import { lungeCandidate } from "./lunge";
 import type { PikeInput, PikeState } from "./pike";
 import type { Simulation } from "./simulation";
@@ -120,4 +121,12 @@ export function hunterInput(sim: Simulation, pk: PikeState, h: Hunter, dt: numbe
     pitchRate: clamp(pitchErr * 3, -1, 1),
     burst,
   };
+}
+
+/** How far off (m) the nearest thing is that would eat this player: the pike sent after it, or a big predatory fish on the hunt. */
+export function menaceDistance(sim: Simulation, pk: PikeState): number {
+  const h = sim.hunter?.targetId === pk.id ? sim.pikes.find((o) => o.alive && o.id === sim.hunter?.id) : undefined;
+  let d = h ? dist(h.pos, pk.pos) : Infinity;
+  for (const f of sim.prey) if (isAfter(f, pk, sim.env, sim.p)) d = Math.min(d, dist(f.pos, pk.pos));
+  return d;
 }

@@ -18,6 +18,9 @@ are generated in code. There are no image or model files.
 - **Play as any of 15 animals**: pike, perch, roach, rudd, bream, tench, ruffe, zander, asp, burbot, eel, wels
   catfish, two crayfish and the mitten crab. The start screen shows each one alive, with its size, stats and diet;
   `←`/`→` (or a gamepad stick) page through them, `Enter` starts.
+- **On foot:** crayfish and the crab walk the bed and catch the fry that pick at it. A crayfish that strikes with no
+  green ring flicks its tail and shoots off backwards, its way out when something hunts it; the crab goes sideways.
+  The ones in the lake hide by day and feed at night, raise their claws when cornered and flee every big fish.
 - Each water has **three save slots**. The start screen lists your saved lives (continue or delete);
   pick a slot for a new life and it asks before replacing a saved one.
 - **Start as** a larva (default) or a later stage: young pike (22 cm), Jack (30 cm), Hunter (40 cm),

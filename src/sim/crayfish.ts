@@ -7,6 +7,7 @@
  * - A human pike still an egg or larva gets pinched by signal crayfish that find it on the bottom, and a
  *   human noble crayfish catches the plague from touching one.
  */
+import { newCrawl } from "./crawlerLife";
 import { dist, norm, sub } from "./math";
 import type { PikeState } from "./pike";
 import type { Simulation } from "./simulation";
@@ -81,14 +82,15 @@ export function stepCrayfish(sim: Simulation, pikes: readonly PikeState[], dt: n
     for (const pk of eggs) {
       const d = dist(pk.pos, f.pos);
       if (d > RAID_RANGE_M || pk.pos.y - sim.world.bottomY(pk.pos.x, pk.pos.z) > 1) continue;
-      // crawl toward it along the bottom
-      const dir = norm(sub(pk.pos, f.pos));
-      const sp = sim.p.prey.signalCrayfish.cruiseBL * 5 * (f.lengthCm / 100);
-      f.pos.x += dir.x * sp * dt;
-      f.pos.z += dir.z * sp * dt;
-      f.fleeTime = 0;
+      // crawl toward it along the bottom, at a hurry (crawlerLife)
+      const c = (f.crawl ??= newCrawl());
+      c.goal = { x: pk.pos.x, z: pk.pos.z };
+      c.den = false;
+      c.chase = 0.3;
       if (d < PINCH_REACH_M && f.strikeCd === 0) {
         f.strikeCd = PINCH_COOLDOWN_S;
+        c.mode = "strike";
+        c.t = 0.6;
         sim.hurtPlayer(pk, "predator", f.id);
       }
       break;

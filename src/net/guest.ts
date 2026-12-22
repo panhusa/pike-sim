@@ -4,6 +4,7 @@
  * reckoning. The guest's own pike is predicted locally with the same body model so steering feels
  * instant, and softly corrected toward the host's authoritative state.
  */
+import { newCrawl } from "../sim/crawlerLife";
 import { environmentAt } from "../sim/environment";
 import { leapStep } from "../sim/leap";
 import { forward } from "../sim/math";
@@ -154,6 +155,7 @@ export class NetGuest {
       f.alive = l.alive;
       f.lengthCm = l.lengthCm;
       f.vel = { ...l.vel };
+      if (l.crawl) f.crawl = Object.assign(f.crawl ?? newCrawl(), l.crawl);
       next.push(f);
       this.preyTargets.set(l.id, { ...l.pos, at: now });
     }

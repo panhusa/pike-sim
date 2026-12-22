@@ -1,3 +1,4 @@
+import { staysDown } from "../species/walk";
 import { angleDiff, clamp, dot, forward, norm, sub, v3, type Vec3 } from "./math";
 import { eatsPike, eatsPrey } from "../species/diet";
 import { pikeSenses } from "./sensing";
@@ -26,11 +27,15 @@ export function lungeRange(pk: PikeState, p: Params): number {
 /** Sensed targets around a pike, best lunge target first. Only what pikeSenses perceives is listed. */
 export function lungeTargets(sim: Simulation, pk: PikeState): LungeTarget[] {
   const p = sim.paramsFor(pk);
+  const human = sim.isHuman(pk);
+  const species = sim.settings.species;
   const L = pk.lengthCm / 100;
   const f = forward(pk.yaw, pk.pitch);
   const mouth = v3(pk.pos.x + f.x * L * 0.5, pk.pos.y + f.y * L * 0.5, pk.pos.z + f.z * L * 0.5);
   const range = lungeRange(pk, p);
   const maxLen = p.pike.maxPreyLengthFracOfBL * pk.lengthCm;
+  // a crab cannot leave the bed: only what swims within reach of its claws counts
+  const headroom = human && staysDown(species) ? p.pike.strikeRangeBL * L * 0.9 : Infinity;
   const scored: { t: LungeTarget; score: number }[] = [];
 
   const consider = (id: number, kind: LungeTarget["kind"], pos: Vec3, speed: number, lengthCm: number): void => {
@@ -53,14 +58,12 @@ export function lungeTargets(sim: Simulation, pk: PikeState): LungeTarget[] {
       distance,
       // game boss: its target may lunge at the tyrant (a bite, not a meal)
       edible: lengthCm <= maxLen || (kind === "pike" && id === sim.tyrant?.id && !sim.tyrant.outcome && pk.id === sim.tyrant.targetId),
-      inRange: distance <= range,
+      inRange: distance <= range && pos.y - pk.pos.y <= headroom,
       inCone: angle <= p.pike.lungeConeRad,
     };
     scored.push({ t, score: cosAngle * 1.0 - (distance / range) * 0.5 });
   };
 
-  const human = sim.isHuman(pk);
-  const species = sim.settings.species;
   for (const prey of sim.prey)
     if (prey.alive && (!human || eatsPrey(species, prey.kind, prey.lengthCm, pk.lengthCm))) consider(prey.id, "prey", prey.pos, preySpeed(prey), prey.lengthCm);
   if (!human || eatsPike(species)) for (const o of sim.pikes) if (o.alive && o !== pk) consider(o.id, "pike", o.pos, o.speed, o.lengthCm);

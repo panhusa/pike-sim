@@ -1,14 +1,13 @@
 /**
- * European freshwater additions (game only): bottom-crawling crayfish and crab, bottom-hugging eel and
+ * European freshwater additions (game only): crayfish and crab (their life is crawlerLife.ts), bottom-hugging eel and
  * burbot, and the predators that can bite the player (wels catfish, zander, burbot, asp).
  * Every kind is data in params.json (`prey`); the flags here pick the behaviour.
  */
 import type { Environment } from "./environment";
-import { add, clamp, dist, norm, Rng, scale, sub, v3, type Vec3 } from "./math";
+import { clamp, dist, norm, sub, v3 } from "./math";
 import type { Params, PreyKind, PreySpec } from "./params";
 import type { PikeState } from "./pike";
 import type { PreyState } from "./prey";
-import { preyDetectionRate } from "./sensing";
 import type { World } from "./world";
 
 export interface PredatorSpec {
@@ -43,66 +42,6 @@ export const PREDATOR_BITE_COOLDOWN_S = 6;
 const HUNT_RANGE_M = 7;
 const BITE_REACH_M = 0.9;
 
-/**
- * Crayfish and crabs walk on the lakebed: slow, hiding in cover, and when a pike comes close they
- * scuttle away with a short fast burst. Returns true on the tick it bolts.
- */
-export function stepCrawler(
-  f: PreyState,
-  pikes: readonly PikeState[],
-  env: Environment,
-  world: World,
-  dt: number,
-  rng: Rng,
-  p: Params,
-  noticeOf?: (pk: PikeState) => number,
-): boolean {
-  const spec = p.prey[f.kind];
-  const L = f.lengthCm / 100;
-  let worst = 0;
-  let threat: PikeState | null = null;
-  for (const pk of pikes) {
-    if (!pk.alive) continue;
-    const r = preyDetectionRate(f.pos, spec, pk, env, world, p) * (noticeOf ? noticeOf(pk) : 1);
-    if (r > worst) {
-      worst = r;
-      threat = pk;
-    }
-  }
-  f.alert = clamp(f.alert + (worst > 0.35 ? (worst - 0.35) * 1.2 : -0.25) * dt, 0, 1);
-  let bolted = false;
-  if (f.fleeTime <= 0 && threat && f.alert > 0.5) {
-    f.fleeTime = 1.5 + rng.range(0, 1);
-    f.burstLeft = spec.burstDurationS;
-    bolted = true;
-  }
-  let desire = v3();
-  let speed = spec.cruiseBL * L * clamp(0.4 + 0.6 * (env.tempC / 15), 0.3, 1.2);
-  if (f.fleeTime > 0 && threat) {
-    f.fleeTime -= dt;
-    desire = norm(add(sub(f.pos, threat.pos), v3(rng.range(-0.3, 0.3), 0, rng.range(-0.3, 0.3))));
-    desire.y = 0;
-    speed = spec.burstBL * L * (f.burstLeft > 0 ? 1 : 0.4);
-    f.burstLeft = Math.max(0, f.burstLeft - dt);
-  } else {
-    f.fleeTime = 0;
-    f.wanderPhase += dt * 0.3;
-    desire = v3(Math.cos(f.wanderPhase * 1.7), 0, Math.sin(f.wanderPhase));
-    if (rng.next() < dt * 0.4) speed = 0; // crayfish stop a lot
-  }
-  const r = Math.hypot(f.pos.x, f.pos.z);
-  const edge = world.size / 2 - 6;
-  if (r > edge) desire = add(desire, v3((-f.pos.x / r) * 2, 0, (-f.pos.z / r) * 2));
-  desire = norm(desire);
-  const k = Math.min(1, 8 * dt);
-  const tv = scale(desire, speed);
-  f.vel = v3(f.vel.x + (tv.x - f.vel.x) * k, 0, f.vel.z + (tv.z - f.vel.z) * k);
-  f.pos = add(f.pos, scale(f.vel, dt));
-  world.confine(f.pos, 0.1);
-  f.pos.y = world.bottomY(f.pos.x, f.pos.z) + L * 0.15; // walks on the bottom
-  return bolted;
-}
-
 /** Eel and burbot lie right on the lakebed and keep to it while cruising. */
 export function hugBottom(f: PreyState, world: World, dt: number): void {
   const target = world.bottomY(f.pos.x, f.pos.z) + (f.lengthCm / 100) * 0.12;
@@ -118,13 +57,18 @@ export interface PredatorHost {
   hurtPlayer(pk: PikeState, cause: "predator", byId: number): void;
 }
 
+const isNight = (env: Environment): boolean => env.light < 0.3;
+const bites = (f: PreyState, pk: PikeState, p: Params): boolean => pk.lengthCm <= f.lengthCm * (predatorOf(p.prey[f.kind])?.pikeMaxFracOfBL ?? 0);
+/** True for a predatory fish that is out hunting now and big enough to bite this player. */
+export const isAfter = (f: PreyState, pk: PikeState, env: Environment, p: Params): boolean => f.alive && bites(f, pk, p) && (isNight(env) || !predatorOf(p.prey[f.kind])!.nightOnly);
+
 /**
  * Wels, zander, burbot and asp: a big enough one that is active (night for most) charges a pike it is
  * much larger than and bites it from close up, then ignores it for PREDATOR_BITE_COOLDOWN_S. It also
  * swallows small fish of other kinds that come within reach. Only human pike are bitten.
  */
 export function stepPredators(sim: PredatorHost, pikes: readonly PikeState[], dt: number): void {
-  const night = sim.env.light < 0.3;
+  const night = isNight(sim.env);
   for (const f of sim.prey) {
     if (!f.alive) continue;
     const pred = predatorOf(sim.p.prey[f.kind]);
@@ -142,7 +86,7 @@ export function stepPredators(sim: PredatorHost, pikes: readonly PikeState[], dt
     }
     if (pred.nightOnly && !night) continue;
     for (const pk of pikes) {
-      if (!pk.alive || !sim.isHuman(pk) || pk.lengthCm > f.lengthCm * pred.pikeMaxFracOfBL) continue;
+      if (!pk.alive || !sim.isHuman(pk) || !bites(f, pk, sim.p)) continue;
       const d = dist(pk.pos, f.pos);
       if (d > HUNT_RANGE_M) continue;
       // charge: head straight at the pike at burst speed
