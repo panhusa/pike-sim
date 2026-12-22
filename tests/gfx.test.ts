@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GFX, autoQuality, initialGfx, loadGfx, saveGfx, warmTargets, backgroundWarm, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
 import { CAMERA_MODES, CameraRig, chaseDistance, type CameraMode } from "../src/render/camera";
-import { absorptionColor, causticStrength, waterLook } from "../src/render/water";
-import { nearFade, plantCounts } from "../src/render/plants";
+import { absorptionColor, causticStrength, goldenHour, refractedSun, sunDirection, waterLook } from "../src/render/water";
+import { nearFade, plantCounts, tuftCount } from "../src/render/plants";
 import * as THREE from "three";
 import { SKINS, applyFishSkin, type FishSpecies } from "../src/render/fish";
+import { crustaceanGeometryFor, LOOKS } from "../src/render/crustacean";
 import { ANATOMY, DETAIL, FIN, buildFishModel, profile } from "../src/render/fishModel";
 import { World } from "../src/sim/world";
 import { defaultParams } from "../src/sim/params";
@@ -13,11 +14,12 @@ import type { SimEvent } from "../src/sim/simulation";
 import { gradeFor, pixelRatioFor } from "../src/render/post";
 import { shaftCount } from "../src/render/water";
 import { buildShafts, buildWater, createWaterUniforms } from "../src/render/water";
-import { CULL_STEP, GridCull, InstanceCull, fogCullRadius, trianglesOf } from "../src/render/cull";
+import { CULL_STEP, GridCull, InstanceCull, cullView, fogCullRadius, inAirWedge, seenFromAir, trianglesOf } from "../src/render/cull";
 import { FISH_LOD_NEAR_M, buildFish, fishLod } from "../src/render/fish";
 import { buildPlants } from "../src/render/plants";
 import { buildTerrain } from "../src/render/terrain";
 import { buildExtras } from "../src/render/extras";
+import { buildAbove } from "../src/render/above";
 import { setOutlinesVisible } from "../src/render/outline";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import { Simulation, placePlayerNearPrey } from "../src/sim/simulation";
@@ -69,6 +71,15 @@ describe("autoQuality", () => {
     expect(autoQuality(DEFAULT_GFX, 45).quality).toBe("high");
     expect(autoQuality(DEFAULT_GFX, 40).quality).toBe("high");
   });
+  it("steps down one quality at a time: ultra, high, low, and stays there", () => {
+    const ultra: GfxSettings = { ...DEFAULT_GFX, quality: "ultra" };
+    const high = autoQuality(ultra, 20);
+    expect(high.quality).toBe("high");
+    const low = autoQuality(high, 20);
+    expect(low.quality).toBe("low");
+    expect(autoQuality(low, 20).quality).toBe("low");
+    expect(autoQuality(ultra, 60).quality).toBe("ultra");
+  });
   it("leaves a chosen high alone", () => {
     const chosen: GfxSettings = { style: "realistic", quality: "high", qualityChosen: true };
     expect(autoQuality(chosen, 10)).toEqual(chosen);
@@ -83,7 +94,8 @@ describe("initialGfx", () => {
   it("respects a chosen quality and fine pointers", () => {
     const chosen: GfxSettings = { style: "stylised", quality: "high", qualityChosen: true };
     expect(initialGfx(chosen, true)).toEqual(chosen);
-    expect(initialGfx(DEFAULT_GFX, false)).toEqual(DEFAULT_GFX);
+    expect(initialGfx(chosen, false)).toEqual(chosen);
+    expect(initialGfx(DEFAULT_GFX, false)).toEqual({ ...DEFAULT_GFX, quality: "ultra" });
   });
 });
 
@@ -153,7 +165,32 @@ describe("caustics", () => {
   });
 });
 
+describe("sun", () => {
+  it("stands higher at noon than at dusk, and is bent toward the vertical under water", () => {
+    const noon = sunDirection(1, new THREE.Vector3());
+    const dusk = sunDirection(0.2, new THREE.Vector3());
+    expect(noon.y).toBeGreaterThan(dusk.y);
+    for (const s of [noon, dusk]) {
+      const r = refractedSun(s, new THREE.Vector3());
+      expect(r.length()).toBeCloseTo(1, 6);
+      expect(r.y).toBeGreaterThan(s.y);
+      expect(Math.hypot(r.x, r.z) * 1.33).toBeCloseTo(Math.hypot(s.x, s.z), 6); // Snell
+    }
+    expect(refractedSun(new THREE.Vector3(0, 1, 0), new THREE.Vector3()).y).toBe(1);
+  });
+  it("golden hour is only when the sun is low", () => {
+    expect(goldenHour(0.04)).toBe(0);
+    expect(goldenHour(1)).toBe(0);
+    expect(goldenHour(0.35)).toBeGreaterThan(0.8);
+  });
+});
+
 describe("plants", () => {
+  it("bottom grass follows the quality and the area, with a ceiling", () => {
+    expect(tuftCount("ultra", 1000)).toBeGreaterThan(tuftCount("high", 1000));
+    expect(tuftCount("high", 1000)).toBeGreaterThan(tuftCount("low", 1000));
+    expect(tuftCount("ultra", 1e9)).toBe(40000);
+  });
   it("nearFade: 0 at <=0.4 m, 1 at >=1.4 m, monotonic", () => {
     expect(nearFade(0)).toBe(0);
     expect(nearFade(0.4)).toBe(0);
@@ -182,6 +219,7 @@ describe("plants", () => {
 
 describe("fish model v2 and skins", () => {
   const species: FishSpecies[] = ["pike", "perch", "roach", "rudd"];
+  const everyFish = Object.keys(ANATOMY) as FishSpecies[];
   const count = (g: THREE.BufferGeometry, part: number) => {
     const a = g.getAttribute("aPart");
     let n = 0;
@@ -189,7 +227,7 @@ describe("fish model v2 and skins", () => {
     return n;
   };
   it("has finite attributes for every species and detail level", () => {
-    for (const s of species)
+    for (const s of everyFish)
       for (const d of [DETAIL.far, DETAIL.low, DETAIL.high, DETAIL.hero]) {
         const g = buildFishModel(s, d);
         for (const name of ["position", "aUV", "aPart", "aFin"]) {
@@ -206,6 +244,25 @@ describe("fish model v2 and skins", () => {
       expect(count(g, 1)).toBeGreaterThan(150);
       expect(count(g, 2)).toBeGreaterThan(100);
     }
+  });
+  it("whiskers: two long and four short on a wels, three on a burbot, a tiny pair on a tench, none in the far model", () => {
+    const D = DETAIL.hero;
+    const perWhisker = (D.whisker + 1) * 6;
+    const whiskers = (s: FishSpecies) => count(buildFishModel(s, D), 3) / perWhisker;
+    expect(whiskers("wels")).toBe(6);
+    expect(whiskers("burbot")).toBe(3);
+    expect(whiskers("tench")).toBe(2);
+    expect(whiskers("pike")).toBe(0);
+    for (const s of everyFish) expect(count(buildFishModel(s, DETAIL.far), 3)).toBe(0);
+  });
+  it("snouts are blunt: a tenth of the way to the first key the head already has a quarter of its height", () => {
+    for (const s of everyFish) {
+      const k = ANATOMY[s].body;
+      expect(profile(k, 1, k[1]![0] * 0.1), s).toBeGreaterThan(k[1]![1] * 0.25);
+    }
+  });
+  it("only the eel swims with its whole body", () => {
+    expect(everyFish.filter((s) => ANATOMY[s].snake)).toEqual(["eel"]);
   });
   it("perch has two dorsal fins, the others one", () => {
     const finIds = (s: FishSpecies) => new Set(Array.from(buildFishModel(s, DETAIL.low).getAttribute("aFin").array));
@@ -252,6 +309,36 @@ describe("fish model v2 and skins", () => {
     expect(key("pike", 1)).not.toBe(key("pike", 0.55));
     expect(key("pike", 1)).not.toBe(key("perch", 1));
     expect(key("pike", 1)).toBe(key("pike", 1));
+  });
+});
+
+describe("crustacean models", () => {
+  const kinds = Object.keys(LOOKS);
+  const tris = (g: THREE.BufferGeometry) => g.index!.count / 3;
+  it("stand on the bed, are finite, and have legs, claws and eyes at every detail", () => {
+    for (const kind of kinds)
+      for (const d of ["hero", "near", "far"] as const) {
+        const g = crustaceanGeometryFor(kind, d);
+        for (const name of ["position", "normal", "color", "aLimb"]) expect(Array.from(g.getAttribute(name).array as ArrayLike<number>).every(Number.isFinite), `${kind} ${d} ${name}`).toBe(true);
+        g.computeBoundingBox();
+        expect(Math.abs(g.boundingBox!.min.y), `${kind} ${d}`).toBeLessThan(0.02);
+        const limb = g.getAttribute("aLimb");
+        const moving = new Set(Array.from({ length: limb.count }, (_, i) => limb.getZ(i)));
+        expect(moving.has(1) && moving.has(2), `${kind} ${d}`).toBe(true);
+        expect(Array.from(g.getAttribute("aSurf").array as ArrayLike<number>)).toContain(1);
+      }
+  });
+  it("get cheaper with distance: hero > near > far, and dozens of near ones stay affordable", () => {
+    for (const kind of kinds) {
+      const [hero, near, far] = (["hero", "near", "far"] as const).map((d) => tris(crustaceanGeometryFor(kind, d)));
+      expect(hero!).toBeGreaterThan(near!);
+      expect(near!).toBeGreaterThan(far!);
+      expect(near!, kind).toBeLessThan(2600);
+      expect(far!, kind).toBeLessThan(1100);
+    }
+  });
+  it("only the signal crayfish carries the pale mark on its claws", () => {
+    expect(kinds.filter((k) => LOOKS[k]!.signal)).toEqual(["signalCrayfish"]);
   });
 });
 
@@ -491,12 +578,25 @@ describe("fog culling", () => {
   });
 });
 
+/** above.ts paints a splash dot on a 2D canvas; tests have no DOM, so hand it a canvas that ignores drawing. */
+function withFakeCanvas<T>(f: () => T): T {
+  const g = globalThis as { document?: unknown };
+  const had = "document" in g;
+  const ctx2d = new Proxy({}, { get: (_t, k) => (k === "createRadialGradient" ? () => ({ addColorStop() {} }) : () => {}) });
+  if (!had) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx2d }) };
+  try {
+    return f();
+  } finally {
+    if (!had) delete g.document;
+  }
+}
+
 /**
  * The scene a player starts in, built without WebGL: water, terrain, plants, fish and extras around the
  * player's start spot, culled for the camera there. The sky, land and trees are hidden under water and
  * particles are points, so they add no triangles.
  */
-function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg: boolean, seed: number, visibilityM?: number, style: GfxSettings["style"] = "realistic"): { total: number; parts: Map<string, number> } {
+function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg: boolean, seed: number, visibilityM?: number, style: GfxSettings["style"] = "realistic", airY?: number): { total: number; parts: Map<string, number> } {
   const settings = { ...presetSettings("natural", "permadeath", defaultParams), map, chill: true, big: true, growthMul: 1, startEgg, ...(startEgg ? {} : { startCm: 22 }) };
   const sim = new Simulation({ seed, settings });
   const pl = sim.addPlayer(startLengthCm(settings, sim.p));
@@ -522,10 +622,15 @@ function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg
   const terrain = buildTerrain(ctx);
   const plants = buildPlants(ctx);
   const extras = buildExtras(ctx);
+  const above = airY === undefined ? null : withFakeCanvas(() => buildAbove(ctx));
   const rig = new CameraRig(camera);
   for (let i = 0; i < 30; i++) rig.update(pl, { yaw: 0, pitch: 0 }, sim.world, 1 / 30);
+  // a leap: the camera rises out of the water behind the pike
+  if (airY !== undefined) rig.position.y = airY;
   const cam = rig.position;
-  const view = { x: cam.x, y: cam.y, z: cam.z, radius: fogCullRadius(visibilityM ?? sim.env.visibilityM, cam.y > 0) };
+  above?.update(sim.time, 1 / 60, cam.y);
+  camera.updateMatrixWorld();
+  const view = cullView(camera, cam, visibilityM ?? sim.env.visibilityM);
   fish.update(pl, rig.hidesPlayer, view);
   terrain.update(view);
   plants.update(view);
@@ -559,4 +664,59 @@ describe("triangle budget at the start position (no GPU)", () => {
       }
     }
   }, 60000);
+});
+
+describe("triangle budget in a leap (camera in the air, no GPU)", () => {
+  const AIR_BUDGET = { high: 1.5e6, low: 0.7e6 }; // a leap lasts 1-2 s; under water Low stays at 0.5 M
+  const clearest = defaultParams.environment.visibilityClearM;
+  for (const map of ["lake", "river"] as MapShape[])
+    for (const quality of ["high", "low"] as const)
+      it(`${map} ${quality}: under ${AIR_BUDGET[quality] / 1e6} M triangles at 0.3, 1.2 and 2.5 m (the camera ceiling in a leap)`, () => {
+        for (const seed of [1, 2])
+          for (const airY of [0.3, 1.2, 2.5]) {
+            const { total, parts } = startTriangles(map, quality, false, seed, clearest, "realistic", airY);
+            if (total > AIR_BUDGET[quality]) console.log(map, quality, seed, airY, total, [...parts].sort((a, b) => b[1] - a[1]).slice(0, 6));
+            expect(total).toBeLessThanOrEqual(AIR_BUDGET[quality]);
+          }
+      }, 120000);
+
+  it("seenFromAir matches the shader: underwater share of the straight ray against the absorption radius", () => {
+    const R = fogCullRadius(9, false);
+    // straight down: the whole path is the depth
+    expect(seenFromAir(0, R - 0.01, 1, R)).toBe(true);
+    expect(seenFromAir(0, R + 0.01, 1, R)).toBe(false);
+    // at or above the surface: always seen (reeds stand in clear air)
+    expect(seenFromAir(500, 0, 1, R)).toBe(true);
+    expect(seenFromAir(500, -0.5, 1, R)).toBe(true);
+    // a weed top 1 m down, camera 1 m up: path = hypot(h, 2) / 2 -> kept up to hypot = 2R
+    const h = Math.sqrt((2 * R) ** 2 - 4);
+    expect(seenFromAir(h - 0.01, 1, 1, R)).toBe(true);
+    expect(seenFromAir(h + 0.01, 1, 1, R)).toBe(false);
+  });
+
+  it("inAirWedge keeps what is ahead and near, drops what is behind", () => {
+    const a = { y: 1, fx: 1, fz: 0, waterRadius: 10 };
+    expect(inAirWedge(30, 0, a, 4)).toBe(true);
+    expect(inAirWedge(30, 30, a, 4)).toBe(true); // 45 deg off: inside the wide-screen wedge
+    expect(inAirWedge(-30, 0, a, 4)).toBe(false);
+    expect(inAirWedge(-3, 0, a, 4)).toBe(true); // near: under the camera's downward view
+    expect(inAirWedge(-30, 0, { ...a, fx: 0.1 }, 4)).toBe(true); // looking straight down: keep the ring
+  });
+
+  it("an airborne cull repacks when the camera turns past the step, not on every small turn", () => {
+    const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial(), 2);
+    const m = new THREE.Matrix4();
+    mesh.setMatrixAt(0, m.makeTranslation(20, 0.5, 0)); // ahead, above the surface
+    mesh.setMatrixAt(1, m.makeTranslation(-20, 0.5, 0)); // behind
+    const c = new InstanceCull(mesh, 0.1);
+    const air = (yaw: number) => ({ x: 0, z: 0, radius: Infinity, air: { y: 1, fx: Math.cos(yaw), fz: Math.sin(yaw), waterRadius: 10 } });
+    c.update(air(0));
+    expect(mesh.count).toBe(1);
+    c.update(air(Math.PI)); // turned round: the one behind is now ahead
+    expect(mesh.count).toBe(1);
+    expect(mesh.instanceMatrix.array[12]).toBeCloseTo(-20);
+    c.update(air(Math.PI + 0.05)); // small turn: no repack, nothing lost
+    expect(mesh.instanceMatrix.array[12]).toBeCloseTo(-20);
+  });
 });

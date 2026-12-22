@@ -2,7 +2,8 @@
  * Fish skin v2 (MeshStandardMaterial chunks): counter-shading, species patterns (pike's pale bean
  * spots on olive, perch's wedge bars, silver roach, brass rudd), procedural scales with relief and
  * glints, gill cover, mouth line, lateral line pores, real eyes (iris, pupil, gloss), fins with rays,
- * scalloped edges and species fin colours, and per-region metalness/roughness.
+ * scalloped edges and species fin colours, and per-region metalness/roughness. The European additions bring
+ * freckles (ruffe), broken bars (zander) and marbling (burbot, wels).
  */
 import * as THREE from "three";
 import { ANATOMY, FIN } from "../fishModel";
@@ -18,9 +19,16 @@ export interface SkinSpec {
   /** fin colours by FIN id: dorsal1, dorsal2, anal, caudal, pectoral, pelvic */
   fins: [string, string, string, string, string, string];
   iris: string;
-  pattern: "spots" | "bars" | "none";
+  pattern: "spots" | "bars" | "brokenBars" | "freckles" | "marble" | "none";
   patternColor: string;
+  /** bars along the body; for freckles and marble, how many cells fit along it */
   patternCount: number;
+  /** rows of dark spots on the dorsal fins and tail */
+  finSpots?: string;
+  /** where belly turns to flank and flank to back, as heights 0 belly .. 1 back (default: DEFAULT_SHADE) */
+  counterShade?: [number, number, number, number];
+  /** bright flecks in the scales, 0..1 */
+  flecks?: number;
   /** scale counts: along the lateral line, and rows from belly to back on one side */
   scalesAlong: number;
   scalesAround: number;
@@ -34,6 +42,8 @@ export interface SkinSpec {
   /** fresnel sheen strength */
   sheen: number;
 }
+
+const DEFAULT_SHADE: [number, number, number, number] = [0.22, 0.42, 0.58, 0.86];
 
 export const SKINS: Record<FishSpecies, SkinSpec> = {
   ...EURO_SKINS,
@@ -123,9 +133,9 @@ export const SKINS: Record<FishSpecies, SkinSpec> = {
     sheen: 0.4,
   },
   tench: {
-    back: "#24301a",
-    flank: "#5d6a2c",
-    belly: "#9c9a58",
+    back: "#212c16",
+    flank: "#6b7030",
+    belly: "#b49e52",
     fins: ["#344020", "#344020", "#3a4624", "#2e3a1c", "#46512a", "#46512a"],
     iris: "#c0261c",
     pattern: "none",
@@ -133,11 +143,12 @@ export const SKINS: Record<FishSpecies, SkinSpec> = {
     patternCount: 0,
     scalesAlong: 90,
     scalesAround: 26,
-    scaleContrast: 0.15,
-    metal: 0.05,
-    rough: 0.55,
+    scaleContrast: 0.3,
+    metal: 0.22,
+    rough: 0.34,
     lateralSag: 0,
-    sheen: 0.12,
+    sheen: 0.3,
+    flecks: 0.5,
   },
 };
 
@@ -179,8 +190,12 @@ varying vec2 vFishUV;
 varying float vFishSide;
 varying float vFishFin;
 varying float vFishLen;
+#ifndef PIKE_LIGHT
+#define PIKE_LIGHT
 uniform float uWaterLight;
-float gFishH;     // scale relief height in metres, for the bump
+#endif
+float gFishH;     // smooth relief (gill cover, gape) in metres, for the bump
+vec2 gFishDH;     // scale relief: height change to the next pixel right and up, in metres
 float gFishMetal;
 float gFishRough;
 float gFishGlint;
@@ -190,6 +205,9 @@ float fishNoise(vec2 p) {
   vec2 i = floor(p), u = fract(p);
   u = u * u * (3.0 - 2.0 * u);
   return mix(mix(fishHash(i), fishHash(i + vec2(1, 0)), u.x), mix(fishHash(i + vec2(0, 1)), fishHash(i + vec2(1, 1)), u.x), u.y);
+}
+float fishFbm(vec2 p) {
+  return 0.55 * fishNoise(p) + 0.3 * fishNoise(p * 2.1 + 7.3) + 0.15 * fishNoise(p * 4.3 + 1.7);
 }
 // Overlapping cycloid scales: returns (height 0..1 inside a scale, edge 0..1 at its free rear rim).
 vec2 fishScales(vec2 q) {
@@ -239,15 +257,60 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
       : spec.pattern === "bars"
         ? `
     // Perch: dark wedge bars, wide on the back, tapering to points below mid-flank, leaning forward.
-    float bx = (along - 0.2 + 0.05 * (around - 0.5)) * ${f(spec.patternCount / 0.64)};
+    float bx = (along - 0.2 + 0.05 * (around - 0.5)) * ${f(spec.patternCount / 0.64)} + 0.22 * (fishNoise(vec2(along * 18.0, around * 5.0 + vFishSide * 7.0)) - 0.5);
     float bc = fract(bx) - 0.5;
-    float width = mix(0.04, 0.3, smoothstep(0.32, 0.85, around));
-    float baa = fwidth(bx) * 1.5;
+    // every other bar is shorter and thinner, and all have ragged edges
+    float bodd = 0.72 + 0.28 * step(0.5, fract(floor(bx) * 0.5));
+    float width = mix(0.07, 0.27, smoothstep(0.3, 0.8, around)) * bodd * (0.75 + 0.5 * fishNoise(vec2(along * 70.0, around * 24.0)));
+    float baa = fwidth(bx) * 1.5 + 0.035;
     float bar = 1.0 - smoothstep(width - baa, width + baa, abs(bc));
     float bmask = smoothstep(0.2, 0.28, along) * (1.0 - smoothstep(0.83, 0.88, along)) * smoothstep(0.28, 0.45, around) * step(0.0, bx) * step(bx, ${f(spec.patternCount)});
     bar = mix(bar, 0.35, smoothstep(0.5, 1.0, fwidth(bx)));
-    c = mix(c, ${vec3(spec.patternColor)}, bar * bmask * 0.8);`
-        : "";
+    c = mix(c, ${vec3(spec.patternColor)}, bar * bmask * smoothstep(0.3 + 0.14 * (1.0 - bodd) * 3.0, 0.5, around) * 0.85);`
+        : spec.pattern === "brokenBars"
+          ? `
+    // Zander: narrow bars from the back, frayed and broken into blotches below the lateral line.
+    float zx = (along - 0.2 + 0.03 * (around - 0.5)) * ${f(spec.patternCount / 0.66)} + 0.35 * (fishNoise(vec2(along * 26.0, around * 7.0 + vFishSide * 9.0)) - 0.5);
+    float zc = abs(fract(zx) - 0.5);
+    float zfray = fishFbm(vec2(along * 60.0, around * 16.0 + vFishSide * 4.0));
+    float zw = mix(0.1, 0.27, smoothstep(0.4, 0.9, around)) * (0.55 + 0.9 * zfray);
+    float zaa = fwidth(zx) * 1.5 + 0.02;
+    float zbar = 1.0 - smoothstep(zw - zaa, zw + zaa, zc);
+    zbar *= mix(smoothstep(0.38, 0.5, zfray), 1.0, smoothstep(0.55, 0.75, around));
+    zbar = mix(zbar, 0.3, smoothstep(0.5, 1.0, fwidth(zx)));
+    c = mix(c, ${vec3(spec.patternColor)}, zbar * smoothstep(0.18, 0.26, along) * (1.0 - smoothstep(0.84, 0.88, along)) * smoothstep(0.34, 0.48, around) * 0.72);`
+          : spec.pattern === "freckles"
+            ? `
+    // Ruffe: small dark freckles of uneven size over back and flank.
+    vec2 fq = vec2(along * ${f(spec.patternCount)}, around * ${f(spec.patternCount * 0.32)} + vFishSide * 5.0);
+    vec2 fcell = floor(fq);
+    vec2 fj = vec2(fishHash(fcell), fishHash(fcell + 19.0)) * 0.6 + 0.2;
+    float fr = mix(0.12, 0.36, fishHash(fcell + 41.0));
+    float fd = length(fract(fq) - fj);
+    float faa = fwidth(fd) * 1.2 + 0.04;
+    float frk = (1.0 - smoothstep(fr - faa, fr + faa, fd)) * step(0.3, fishHash(fcell + 5.0));
+    frk = mix(frk, 0.2, smoothstep(0.4, 0.9, max(fwidth(fq.x), fwidth(fq.y))));
+    c = mix(c, ${vec3(spec.patternColor)}, frk * smoothstep(0.04, 0.12, along) * smoothstep(0.36, 0.5, around) * 0.75);`
+            : spec.pattern === "marble"
+              ? `
+    // Burbot and wels: cloudy marbling, noise warped by noise so the patches run into each other.
+    vec2 mp = vec2(along * ${f(spec.patternCount)}, around * ${f(spec.patternCount * 0.28)} + vFishSide * 6.0);
+    float mw1 = fishFbm(mp + 1.6 * vec2(fishFbm(mp * 0.6 + 3.1), fishFbm(mp * 0.6 + 9.4)));
+    float mveins = smoothstep(0.44, 0.56, mw1);
+    c = mix(c, ${vec3(spec.patternColor)} * (0.8 + 0.4 * fishNoise(mp * 3.0)), mveins * smoothstep(0.24, 0.45, around) * (1.0 - 0.35 * smoothstep(0.8, 1.0, around)) * 0.72);`
+              : "";
+  const [bellyLo, bellyHi, backLo, backHi] = spec.counterShade ?? DEFAULT_SHADE;
+  const spotted = spec.finSpots
+    ? `
+    // rows of dark spots across the dorsal fins and tail
+    if (vFishFin < 1.5 || (vFishFin > 2.5 && vFishFin < 3.5)) {
+      vec2 dq = vec2(along * 11.0, around * 4.5 + 0.5 * mod(floor(along * 11.0), 2.0));
+      float dd = length((fract(dq) - 0.5) * vec2(1.0, 0.8));
+      fc0 = mix(fc0, ${vec3(spec.finSpots)}, (1.0 - smoothstep(0.2, 0.34, dd)) * 0.7);
+    }`
+    : "";
+  const flecks = spec.flecks ? `
+    c += ${vec3(spec.belly)} * step(0.86, fishHash(floor(q) + 0.5 * vFishSide)) * sFade * ${f(spec.flecks)};` : "";
   const finColor = spec.fins
     .map((hex, i) => `${i === 0 ? "" : "else "}if (vFishFin < ${i}.5) fb = ${vec3(hex, i === FIN.pectoral ? 1 : tint)};`)
     .join("\n      ");
@@ -269,8 +332,14 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
   float along = vFishUV.x;
   float around = vFishUV.y;
   gFishH = 0.0;
+  gFishDH = vec2(0.0);
   gFishGlint = 0.0;
-  if (vFishPart > 1.5) {
+  if (vFishPart > 2.5) {
+    // --- barbel: flesh, dark at the root and paler at the tip ---
+    diffuseColor.rgb = mix(${vec3(spec.back, tint)}, ${vec3(spec.belly)} * 0.7, 0.25 + 0.55 * along);
+    gFishMetal = 0.0;
+    gFishRough = 0.4;
+  } else if (vFishPart > 1.5) {
     // --- eye: along = angle from the pupil centre / pi ---
     float r = along;
     float iris = 1.0 - smoothstep(0.24, 0.28, r);
@@ -286,23 +355,25 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
     // --- fin: along = base position, around = base->tip ---
     vec3 fb = vec3(0.5);
     ${finColor}
-    float rays = vFishFin > 2.5 && vFishFin < 3.5 ? 22.0 : 14.0;
+    float rays = vFishFin > 2.5 && vFishFin < 3.5 ? 26.0 : ${a.spiny ? "(vFishFin < 0.5 ? 13.0 : 18.0)" : "18.0"};
     float rv = abs(fract(along * rays) - 0.5) * 2.0;           // 0 on a ray, 1 between rays
     float raw = fwidth(along * rays) * 2.0;
     float ray = 1.0 - smoothstep(0.15, 0.35 + raw, rv);
     // scalloped margin: membrane falls short of the ray tips
-    float tipCut = 1.0 - 0.13 * smoothstep(0.2, 1.0, rv);
+    float tipCut = 1.0 - ${a.spiny ? "(vFishFin < 0.5 ? 0.3 : 0.05)" : "0.05"} * smoothstep(0.2, 1.0, rv);
     if (around > tipCut) discard;
-    vec3 fc0 = fb * (0.7 + 0.35 * ray) * mix(0.8, 1.12, around);
+    vec3 fc0 = fb * (0.8 + 0.25 * ray) * mix(0.8, 1.12, around) * (0.88 + 0.24 * fishNoise(vec2(along * 7.0, around * 5.0) + vFishFin * 3.0));
+    // the skin runs a little way out onto the fin
+    fc0 = mix(${vec3(spec.flank, tint)} * 0.8, fc0, smoothstep(0.0, vFishFin > 2.5 && vFishFin < 3.5 ? 0.3 : 0.16, around));
     float lum = dot(fc0, vec3(0.333));
-    fc0 = mix(fc0, vec3(lum) * 1.2 + 0.04, 0.35 * around);${perchSpot}${pikeFinBlotch}
+    fc0 = mix(fc0, vec3(lum) * 1.2 + 0.04, 0.35 * around);${perchSpot}${pikeFinBlotch}${spotted}
     diffuseColor.rgb = fc0;
     gFishMetal = 0.0;
     gFishRough = 0.5;
   } else {
     // --- body ---
-    float back = smoothstep(0.58, 0.86, around);
-    float belly = 1.0 - smoothstep(0.22, 0.42, around);
+    float back = smoothstep(${f(backLo)}, ${f(backHi)}, around);
+    float belly = 1.0 - smoothstep(${f(bellyLo)}, ${f(bellyHi)}, around);
     vec3 c = mix(${vec3(spec.flank, tint)}, ${vec3(spec.back, tint)}, back);
     c = mix(c, ${vec3(spec.belly)}, belly);
     // subtle mottling so no two patches are flat
@@ -313,10 +384,12 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
     vec2 q = vec2(along * ${f(spec.scalesAlong)}, around * ${f(spec.scalesAround)});
     vec2 scl = fishScales(q);
     float spx = max(fwidth(q.x), fwidth(q.y));
-    float sFade = (1.0 - smoothstep(0.22, 0.6, spx)) * (1.0 - head) * (1.0 - smoothstep(0.86, 0.9, along)) * ${f(spec.scaleContrast)};
+    float sFade = (1.0 - smoothstep(0.16, 0.5, spx)) * (1.0 - head) * (1.0 - smoothstep(0.86, 0.9, along)) * ${f(spec.scaleContrast)};
     c *= 1.0 - 0.16 * scl.y * sFade * (1.0 - belly * 0.6);
     c += 0.04 * scl.x * sFade * (0.4 + back * 0.6);
-    gFishH = scl.x * sFade * vFishLen * ${f(1 / spec.scalesAlong)} * 0.18;
+${flecks}
+    // sampled at the neighbouring pixels rather than with dFdx, which is the same over 2x2 blocks and made the glints square
+    gFishDH = (vec2(fishScales(q + dFdx(q)).x, fishScales(q + dFdy(q)).x) - scl.x) * sFade * vFishLen * ${f(1 / spec.scalesAlong)} * 0.16;
     gFishGlint = scl.x * sFade;
     // lateral line: a row of darker pores
     float llY = 0.54 - ${f(spec.lateralSag)} * sin(3.1416 * clamp((along - ${f(a.gillT)}) / ${f(0.86 - a.gillT)}, 0.0, 1.0));
@@ -327,7 +400,7 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
     // gill cover: a backward-bowed crescent, and the fainter pre-opercle line ahead of it
     float gl = ${f(a.gillT)} - 0.03 * pow(abs(around - 0.5) * 2.0, 2.0);
     float gw = 0.0035 + fwidth(along) * 1.2;
-    float gill = (1.0 - smoothstep(gw * 0.5, gw, abs(along - gl))) * smoothstep(0.12, 0.25, around) * (1.0 - smoothstep(0.8, 0.9, around));
+    float gill = (1.0 - smoothstep(gw * 0.5, gw, abs(along - gl))) * smoothstep(0.12, 0.25, around) * (1.0 - smoothstep(0.66, 0.88, around));
     float pre = (1.0 - smoothstep(gw * 0.4, gw, abs(along - gl + 0.045))) * smoothstep(0.2, 0.3, around) * (1.0 - smoothstep(0.65, 0.75, around));
     c = mix(c, c * 0.35, gill * 0.85);
     c = mix(c, c * 0.7, pre * 0.5);
@@ -337,6 +410,10 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
     float mw = (0.012 + fwidth(around)) * (1.0 - 0.6 * along / ${f(a.mouth.tEnd)});
     float mouth = (1.0 - smoothstep(mw * 0.5, mw, abs(around - mY - 0.02 * along / ${f(a.mouth.tEnd)}))) * (1.0 - smoothstep(${f(a.mouth.tEnd * 0.85)}, ${f(a.mouth.tEnd)}, along));
     c = mix(c, vec3(0.04, 0.03, 0.02), mouth * 0.9);
+    // the gill slit and the gape are grooves: they catch light on one lip and shade on the other
+    float gcut = (along - gl) / 0.008, pcut = (along - gl + 0.045) / 0.007, mcut = (around - mY) / 0.03;
+    float gside = smoothstep(0.1, 0.3, around) * (1.0 - smoothstep(0.7, 0.9, around));
+    gFishH -= vFishLen * (0.003 * exp(-gcut * gcut) * gside + 0.0012 * exp(-pcut * pcut) * gside + 0.0012 * exp(-mcut * mcut) * (1.0 - smoothstep(${f(a.mouth.tEnd * 0.7)}, ${f(a.mouth.tEnd * 1.1)}, along)));
     // nose tip and the top of the head a touch darker
     c *= 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.035, along));
     diffuseColor.rgb = c;
@@ -352,7 +429,7 @@ export const fishRoughChunk = /* glsl */ `roughnessFactor = clamp(gFishRough, 0.
 export const fishMetalChunk = /* glsl */ `metalnessFactor = clamp(gFishMetal, 0.0, 1.0);`;
 /** After <normal_fragment_maps>: scale relief as a derivative bump. */
 export const fishNormalChunk = /* glsl */ `
-if (gFishH > 0.0) normal = fishBump(-vViewPosition, normal, vec2(dFdx(gFishH), dFdy(gFishH)), faceDirection);`;
+if (vFishPart < 0.5) normal = fishBump(-vViewPosition, normal, gFishDH + vec2(dFdx(gFishH), dFdy(gFishH)), faceDirection);`;
 
 /** Fragment body after <emissivemap_fragment> (`normal` exists): fresnel sheen, prey rim and fill. */
 export function fishRimChunk(spec: SkinSpec, rim: number, fill = 0): string {
@@ -361,6 +438,8 @@ export function fishRimChunk(spec: SkinSpec, rim: number, fill = 0): string {
   float fnv = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
   float fAmt = (${f(rim)} * pow(fnv, 3.0) + ${f(spec.sheen * 0.25)} * pow(fnv, 2.0)) * (0.25 + 0.75 * uWaterLight);
   totalEmissiveRadiance += diffuseColor.rgb * ${f(fill)} * uWaterLight;
+  // fins are thin: daylight from behind shines through the membrane
+  if (vFishPart > 0.5 && vFishPart < 1.5) totalEmissiveRadiance += diffuseColor.rgb * 0.3 * uWaterLight * (0.3 + 0.7 * vFishUV.y);
   totalEmissiveRadiance += diffuseColor.rgb * 1.4 * fAmt + vec3(0.8, 0.95, 0.9) * ${f(rim)} * 0.25 * pow(fnv, 3.0) * uWaterLight;
 }`;
 }

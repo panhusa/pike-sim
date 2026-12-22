@@ -103,12 +103,14 @@ export const PREDATOR_MIN_PLAY_S = 60;
 const HERON_AIM_LEAD_S = 0.3;
 /** the heron stays on screen this long after its stab (beak back up, splash) */
 const HERON_LINGER_S = 0.8;
+/** an otter notices a hidden fish this close (m): the hunter's old range, kept when hunters got 1.5 m */
+const OTTER_NOTICE_M = 3;
 /** a hidden fish: the otter circles its last seen spot this far out, at this share of its speed */
-const OTTER_SEARCH_R = HUNTER.noticeRangeM + 1;
+const OTTER_SEARCH_R = OTTER_NOTICE_M + 1;
 const OTTER_SEARCH_PACE = 0.6;
 /** a leaving otter is gone after this long even if it never reaches the bank */
 const OTTER_LEAVE_S = 10;
-const OTTER_HIDE: HideRule = { hideStillS: OTTER.hideStillS, hideMinCover: OTTER.hideMinCover, noticeRangeM: HUNTER.noticeRangeM };
+const OTTER_HIDE: HideRule = { hideStillS: OTTER.hideStillS, hideMinCover: OTTER.hideMinCover, noticeRangeM: OTTER_NOTICE_M };
 
 export interface Heron {
   id: number;

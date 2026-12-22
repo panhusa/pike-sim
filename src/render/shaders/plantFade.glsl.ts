@@ -42,10 +42,25 @@ export const plantFragment = /* glsl */ `
   if (plantNearFade(pfDist) <= plantDither(gl_FragCoord.xy)) discard;
   #ifdef PLANT_BLADE
   diffuseColor.rgb *= mix(0.45, 1.0, clamp(vPlantUv.y, 0.0, 1.0));
+  // a paler midrib and fine veins, browning in blotches
+  float pfRib = 1.0 - smoothstep(0.04, 0.16, abs(vPlantUv.x - 0.5));
+  float pfVein = 0.5 + 0.5 * sin(vPlantUv.x * 75.0);
+  diffuseColor.rgb *= 0.9 + 0.22 * pfRib + 0.1 * pfVein;
+  float pfOld = sin(vPlantWorld.x * 5.1 + vPlantWorld.y * 3.7) * sin(vPlantWorld.z * 4.3 - vPlantWorld.y * 2.9);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.25, 0.85, 0.5), smoothstep(0.35, 0.9, pfOld) * 0.6);
   #endif
   #ifdef PLANT_EDGE
   float pfU = abs(vPlantUv.x * 2.0 - 1.0);
   float pfWob = 0.08 * sin(vPlantUv.y * 40.0 + vPlantWorld.x * 9.0 + vPlantWorld.z * 7.0);
   if (pfU > 1.0 - 0.92 * pow(clamp(vPlantUv.y, 0.0, 1.0), 1.5) + pfWob) discard;
+  #endif
+}`;
+
+/** After <lights_fragment_end>: leaves glow when the sun is behind them. */
+export const plantGlow = /* glsl */ `
+{
+  float pfBack = pow(max(dot(normalize(vPlantWorld - cameraPosition), uWaterSun), 0.0), 2.0) + 0.18 * length(uWaterSun);
+  #if NUM_DIR_LIGHTS > 0
+  reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1, 1.25, 0.5) * directionalLights[0].color * pfBack * 0.4 * exp(min(vPlantWorld.y, 0.0) * 0.25);
   #endif
 }`;

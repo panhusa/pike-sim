@@ -15,6 +15,9 @@ are generated in code. There are no image or model files.
 - A minimap (N) shows food, bigger and smaller pike, players and the boat. **H** (or the ? button) lists every control.
 - Pick the **water** when you start: the **lake** (still, reed beds, a deep middle) or the **river**
   (a current that carries you downstream, deep slow pools and wide fast riffles; fish hold against the flow).
+- **Play as any of 15 animals**: pike, perch, roach, rudd, bream, tench, ruffe, zander, asp, burbot, eel, wels
+  catfish, two crayfish and the mitten crab. The start screen shows each one alive, with its size, stats and diet;
+  `←`/`→` (or a gamepad stick) page through them, `Enter` starts.
 - Each water has **three save slots**. The start screen lists your saved lives (continue or delete);
   pick a slot for a new life and it asks before replacing a saved one.
 - **Start as** a larva (default) or a later stage: young pike (22 cm), Jack (30 cm), Hunter (40 cm),
@@ -23,16 +26,19 @@ are generated in code. There are no image or model files.
   You carry a yolk sac until 2.5 cm. Until 22 cm every catch grows you straight away, and schools of baby fish your
   size stay close by, so the first stages fly past (about 3 to 5 minutes to 22 cm at Normal, in the lake or the river).
 - Grow through Larva, Fry, Fingerling, Juvenile, Fry-hunter, Jack, Hunter, Predator, Lake tyrant and Legend.
+  A Legend (100 cm) grows ever more slowly and stops at 140 cm, about the biggest pike ever recorded.
 - Pick the **growth** speed: Normal, Fast (x3) or Very fast (x8). When hosting, your choices apply to everyone.
 - Fish near you get a ring. **Green** = in reach, strike now. **Amber** = edible, get closer. **Grey** = too big.
 - Quick catches build a combo (up to x5). Goals at the top pay bonuses; growing unlocks new stages.
 - **Trials:** reaching a new stage (Fry to Lake tyrant) starts that stage's trial, worth a big bonus:
-  3 catches inside 10 s, an ambush from the weeds, a perch, an insect snapped in mid-air, surviving a hunting pike,
+  3 catches inside 10 s, an ambush (hide still in the weeds, then catch a fish within 8 s), a perch, an insect snapped in mid-air, surviving a hunting pike,
   5 catches in a row without a miss, throwing the angler's hook, and the tyrant.
 - **The Old Tyrant:** when you grow into a Lake tyrant (75 cm), the pike that rules the water comes for you.
   It is a quarter longer than you, circles and charges every few seconds. Bite it 3 times (a separate strike each
   time) to drive it off; dodge its charges. It swims away after 2 minutes if you can't, and comes back a minute later.
-- At every size, now and then a pike big enough to eat you hunts you: outswim it, or hide still in the weeds.
+- At every size, now and then a pike big enough to eat you hunts you. It is a bit faster than you, so a straight
+  escape works only sometimes: dodge with bursts and turns, or better, get into the weeds and keep still. It then
+  searches the weed edge and gives up if it cannot spot you.
   A bite costs one of your three hearts; hearts come back over time.
 - **Herons** (4 to 60 cm, in water under 1.2 m deep): a shadow passes overhead, then the beak stabs where you were a
   moment ago. Keep moving. **Otters** (10 to 70 cm) come in from the shore and chase you: hide still in the weeds or
@@ -74,17 +80,18 @@ Strict corporate or some mobile networks can block direct connections.
 Everything you see is procedural: fish bodies, scales, plants, lakebed, sky and sounds are generated in code, with no
 downloaded models or textures.
 
-- **Style:** Realistic (murky sunlit water, caustics, Snell's window, light shafts) or Stylised (flat depth bands,
-  toon lighting, outlined fish and logs, a more saturated palette). Pick it on the start screen or in the pause menu;
-  it applies at once.
-- **Quality:** High adds bloom, light shafts, the colour-grade pass, 4x MSAA, soft shadows on the lakebed under fish, logs, plant beds
-  and the angler's boat, denser plants and more particles. Low
-  draws straight to the screen at pixel ratio 1. Touch devices start on Low. On High, if the first 3 s of play
-  average under 40 fps and you never picked a quality, the game drops to Low by itself. Resolution also drops step by
-  step on devices that stay slow.
+- **Style:** Realistic (murky sunlit water where everything fades into the same light, caustics, sunbeams, sun shadows, a
+  refracted sky seen from below, golden dawn and dusk) or Stylised (flat depth bands, toon lighting, outlined fish and logs, a
+  more saturated palette). Pick it on the start screen or in the pause menu; it applies at once.
+- **Quality:** Ultra, High or Low. High adds the post chain (4x MSAA, bloom, colour grade), a sun shadow map, beams marched
+  through the water, denser plants and more particles. Ultra sharpens the shadows and beams, adds contact shade and the
+  densest bottom grass. Low draws straight to the screen at pixel ratio 1. Computers start on Ultra and touch devices on Low.
+  If 3 s of play average under 40 fps and you never picked a quality, the game steps down one level and measures again.
+  Resolution also drops step by step on devices that stay slow.
 - **Start-up:** "Filling the lake…" builds the scene and compiles its shaders before play starts, so the first
   seconds of a life do not stutter. Plants and other repeated objects too far away to see through the water are
-  not drawn.
+  not drawn. In a leap the same holds from the air: anything the water hides on the way up, and anything behind
+  the camera, is left out (on Low, far reeds are thinned too).
 - **Debug HUD:** add `?debug=1` to the URL to see fps, draw calls and the current quality next to the clock
   (press `T` to fast-forward time, `B` to switch the lakebed shadows off and on and compare fps on your GPU).
 
@@ -100,9 +107,16 @@ npm run test:fast # vitest without calibration (what the deploy workflow runs fi
 npm run build
 ```
 
+**Bot playtests:** `npx tsx scripts/life-bot.ts` plays whole lives (egg to Legend) with the game layer the browser
+runs (hunter clock, trials, tyrant, angler, goals) and prints one JSON line per life; `python3 scripts/life-summary.py
+<files>` makes the table. Options by env: `MAP=lake|river`, `CHILL=1|0`, `SEEDS=1,2`, `MIN=40`, `START=egg|<cm>`,
+`HUNT_POLICY=flee|hide`, `PROGRESS=1` (a line per game minute on stderr). About 8x real time per run on one core.
+
 Biology runs on a calendar clock (1 game day = 600 s) while swimming is real-time; calibration tests pin
 growth to published pike ranges. The game layer gives the player arcade tuning (`params.arcade`);
 rivals and the calibration keep the realistic model.
 
 ## License
 MIT, see [LICENSE](LICENSE). All art (models, textures, sounds) is procedural and covered by the same licence.
+The menu typeface is [Anybody](https://github.com/Etcetera-Type-Co/Anybody) under the SIL Open Font License
+([src/ui/fonts/OFL.txt](src/ui/fonts/OFL.txt)).

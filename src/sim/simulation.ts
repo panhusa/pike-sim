@@ -17,7 +17,7 @@ import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
 import { cohortsDay, stepSpawning, type Cohort, type SpawnState } from "./spawning";
 import { World } from "./world";
-import { HUNTER, hunterInput, hunterMinLength, type Hunter } from "./hunter";
+import { HUNTER, hunterInput, hunterMinLength, hunterParams, type Hunter } from "./hunter";
 import { closestOnBody, TYRANT, TYRANT_CHARGE_MAX_S, TYRANT_LEAVE_S, TYRANT_SPAWN_M, tyrantInput, type Tyrant } from "./tyrant";
 import { ANGLER, Extras, FROG, type ExtraEvent, type Insect } from "./extras";
 import { leapStep, type Airborne, type LeapEvent } from "./leap";
@@ -294,8 +294,12 @@ export class Simulation {
     // one threat at a time: no hunter while a heron stalks, an otter chases or the tyrant is here
     if (!pl || !pl.alive || this.hunter || this.tyrant || this.extras.heron || this.extras.otter) return null;
     const minLen = hunterMinLength(this, pl);
-    let hk = this.pikes.find((k) => k.alive && k.ai && k.lengthCm >= minLen && k.lengthCm <= minLen * 2.2) ?? null;
-    hk ??= this.addRival(minLen * 1.05, this.rng.next() < 0.5 ? "male" : "female");
+    if (minLen > HUNTER.maxCm) return null; // nothing in the water is big enough to eat it any more
+    let hk = this.pikes.find((k) => k.alive && k.ai && !this.hunterLeaving.has(k.id) && k.lengthCm >= minLen && k.lengthCm <= minLen * 2.2) ?? null;
+    if (!hk) {
+      hk = this.addRival(minLen * 1.05, this.rng.next() < 0.5 ? "male" : "female");
+      this.hunterMade.add(hk.id);
+    }
     // a tiny hunter swims slowly: start closer so the chase reaches a larva/fry within the hunt's duration
     const back = clamp(hk.lengthCm * 0.35, 2, HUNTER.spawnBehindM);
     hk.pos = v3(pl.pos.x - Math.cos(pl.yaw) * back, pl.pos.y, pl.pos.z - Math.sin(pl.yaw) * back);
@@ -499,13 +503,47 @@ export class Simulation {
     }
     this.events.push({ type: "hunter-end", hunterId: h.id, targetId: h.targetId, outcome: h.outcome, t: this.time });
     this.hunter = null;
+    if (this.hunterMade.delete(h.id)) this.hunterLeaving.set(h.id, 0);
+  }
+
+  /** Pike added for a hunt swim off and leave once no human can see them, so the lake does not fill up with them. */
+  private stepHunterLeaving(dt: number): void {
+    if (!this.hunterLeaving.size) return;
+    const humans = this.pikes.filter((k) => k.alive && this.isHuman(k));
+    for (const [id, t] of this.hunterLeaving) {
+      const pk = this.pikes.find((k) => k.id === id);
+      const tt = t + dt;
+      const unseen = !pk || humans.every((h) => Math.hypot(h.pos.x - pk.pos.x, h.pos.z - pk.pos.z) > HUNTER.leaveOutOfSightM);
+      if (pk && pk.alive && !unseen && tt < HUNTER.leaveAfterS) {
+        this.hunterLeaving.set(id, tt);
+        continue;
+      }
+      this.hunterLeaving.delete(id);
+      this.pikes = this.pikes.filter((k) => k.id !== id);
+      this.inputs.delete(id);
+    }
   }
 
   /** Params a pike lives by: the shared set, or the arcade-tuned copy for the player when arcade is on. */
   paramsFor(pk: PikeState): Params {
+    if (this.arcade && this.hunter?.id === pk.id && !this.hunter.outcome) return this.hunterParamsFor(this.hunter);
     if (!this.arcade || !this.isHuman(pk)) return this.p;
     this.arcadeParams ??= arcadeParams(this.p, this.settings.growthMul ?? 1);
     return (this.speciesCache ??= speciesParams(this.arcadeParams, this.settings.species));
+  }
+
+  private hunterP: { key: string; p: Params } | null = null;
+  /** rivals added by startHunter (not residents), and those leaving after their hunt (seconds since). Transient. */
+  private hunterMade = new Set<number>();
+  private hunterLeaving = new Map<number, number>();
+  /** The active hunter's params (cached per hunter, target and their sizes). */
+  private hunterParamsFor(h: Hunter): Params {
+    const hk = this.pikes.find((k) => k.id === h.id);
+    const tk = this.pikes.find((k) => k.id === h.targetId);
+    if (!hk || !tk) return this.p;
+    const key = `${h.id}:${tk.id}:${hk.lengthCm.toFixed(1)}:${tk.lengthCm.toFixed(1)}`;
+    if (this.hunterP?.key !== key) this.hunterP = { key, p: hunterParams(this.p, this.paramsFor(tk), hk.lengthCm, tk.lengthCm) };
+    return this.hunterP.p;
   }
 
   isHuman(pk: PikeState): boolean {
@@ -654,6 +692,7 @@ export class Simulation {
     for (const pk of live) if (pk.alive && pk.burstTimeLeft > 0) this.resolveStrikes(pk);
     for (const pk of live) if (pk.burstTimeLeft <= 0) pk.lockId = null; // a capture ends the burst inside resolveStrikes
     if (this.hunter) this.stepHunter(dt);
+    this.stepHunterLeaving(dt);
     if (this.tyrant) this.stepTyrant(dt);
     stepSpawning(this, dt);
     this.prey = this.prey.filter((f) => f.alive);

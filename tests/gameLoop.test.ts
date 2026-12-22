@@ -5,7 +5,7 @@ import { DANGER, DangerClock } from "../src/game/danger";
 import { Simulation } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
 import { defaultParams } from "../src/sim/params";
-import { HUNTER, hunterMinLength } from "../src/sim/hunter";
+import { HUNTER, huntableMaxCm, hunterInput, hunterMinLength } from "../src/sim/hunter";
 
 describe("Score", () => {
   it("multiplies quick catches and resets after the window", () => {
@@ -127,5 +127,90 @@ describe("hunter event", () => {
     }
     expect(sim.hunter).toBeNull();
     expect(sim.events.some((e) => e.type === "hunter-end")).toBe(true);
+  });
+  it("cruises at paceVsTarget x the player's arcade speed, with the player's agility; the strike stays natural", () => {
+    const sim = make();
+    const pl = sim.player()!;
+    const id = sim.startHunter()!;
+    const hk = sim.pikes.find((k) => k.id === id)!;
+    const hp = sim.paramsFor(hk).pike;
+    const pp = sim.paramsFor(pl).pike;
+    expect((hp.maxSustainedBL * hk.lengthCm) / (pp.maxSustainedBL * pl.lengthCm)).toBeCloseTo(HUNTER.paceVsTarget, 6);
+    expect(hp.turnRateRadS).toBe(Math.max(sim.p.pike.turnRateRadS, pp.turnRateRadS));
+    expect(hp.lungeRangeBL).toBe(sim.p.pike.lungeRangeBL);
+    // the hunt over: back to the shared params
+    sim.hunter = null;
+    expect(sim.paramsFor(hk)).toBe(sim.p);
+  });
+  it("gains on a player fleeing in a straight line", () => {
+    const sim = make();
+    const pl = sim.player()!;
+    const id = sim.startHunter()!;
+    const hk = sim.pikes.find((k) => k.id === id)!;
+    const gap = () => Math.hypot(hk.pos.x - pl.pos.x, hk.pos.z - pl.pos.z);
+    // warm both up to speed first, then measure the closing over 5 s
+    for (let i = 0; i < 120; i++) {
+      sim.setInput(pl.id, { throttle: 1, yawRate: 0, pitchRate: 0, burst: false });
+      sim.step(1 / 60);
+    }
+    const d0 = gap();
+    for (let i = 0; i < 300 && sim.hunter && pl.alive; i++) {
+      sim.setInput(pl.id, { throttle: 1, yawRate: 0, pitchRate: 0, burst: false });
+      sim.step(1 / 60);
+    }
+    expect(gap()).toBeLessThan(d0 - 1);
+  });
+  it("searching for a hidden player, it stops short of the last seen spot", () => {
+    const sim = make();
+    const pl = sim.player()!;
+    const id = sim.startHunter()!;
+    const hk = sim.pikes.find((k) => k.id === id)!;
+    const h = sim.hunter!;
+    h.lostS = 1;
+    h.lastSeen = { x: hk.pos.x + 10, y: hk.pos.y, z: hk.pos.z };
+    hk.yaw = 0;
+    const inp = hunterInput(sim, hk, h, 0); // dt 0: no hidden-time update; still searching
+    void pl;
+    expect(inp.throttle).toBe(0.5);
+    expect(inp.burst).toBe(false);
+  });
+});
+
+describe("hunters and big pike", () => {
+  const make = (cm: number) => {
+    const sim = new Simulation({ seed: 5, settings: presetSettings("gentle", "permadeath", defaultParams) });
+    sim.addPlayer(cm);
+    sim.arcade = true;
+    return sim;
+  };
+  it("no hunter for a pike nothing in the water could swallow (hunter over HUNTER.maxCm)", () => {
+    const max = huntableMaxCm(defaultParams);
+    expect(make(max - 1).startHunter()).not.toBeNull();
+    expect(make(max + 1).startHunter()).toBeNull();
+  });
+  it("a pike added for a hunt leaves the lake after it; residents stay", () => {
+    const sim = make(60);
+    const before = sim.pikes.map((k) => k.id);
+    const id = sim.startHunter()!;
+    expect(before).not.toContain(id); // no resident that big: one was added
+    sim.hunter!.t = 1e9; // the hunt times out
+    for (let i = 0; i < (HUNTER.leaveAfterS + 2) * 60; i++) sim.step(1 / 60);
+    expect(sim.pikes.some((k) => k.id === id)).toBe(false);
+    expect(sim.pikes.filter((k) => before.includes(k.id)).length).toBe(before.length); // residents are never removed
+  }, 30000);
+  it("goals needing a heron, an otter or a hunter are skipped for pike too big for them", () => {
+    const c = new Challenges();
+    c.index = CHALLENGES.findIndex((d) => d.id === "dodge-heron");
+    c.fit(80);
+    expect(c.current.id).not.toBe("dodge-heron");
+    for (let i = 0; i < CHALLENGES.length * 2; i++) {
+      c.fit(120);
+      expect(["dodge-heron", "lose-otter", "survive"]).not.toContain(c.current.id);
+      c.index++;
+    }
+    const small = new Challenges();
+    small.index = CHALLENGES.findIndex((d) => d.id === "dodge-heron");
+    small.fit(30);
+    expect(small.current.id).toBe("dodge-heron");
   });
 });

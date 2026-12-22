@@ -4,7 +4,7 @@ import type { RenderCtx } from "./ctx";
 import { InstanceCull, type CullView } from "./cull";
 import type { GfxQuality } from "./gfxSettings";
 import { BIG } from "../sim/world";
-import { nearFade, plantFadeScale, plantFragment, plantFragmentPars, plantVertex, plantVertexPars } from "./shaders/plantFade.glsl";
+import { nearFade, plantFadeScale, plantFragment, plantFragmentPars, plantGlow, plantVertex, plantVertexPars } from "./shaders/plantFade.glsl";
 import { applyCaustics, applyWater } from "./water";
 
 export { nearFade };
@@ -20,7 +20,7 @@ export function plantCounts(q: GfxQuality, reeds: number, weeds: number, perBed 
   };
 }
 
-const FADE_KEY = "|plantfade3";
+const FADE_KEY = "|plantfade4";
 
 /** Near-camera dither fade (and, with `edge`, a procedural blade outline). Chains earlier onBeforeCompile; apply BEFORE applyCaustics. */
 function applyPlantFade(mat: THREE.Material, edge: boolean): void {
@@ -35,13 +35,19 @@ function applyPlantFade(mat: THREE.Material, edge: boolean): void {
       .replace("#include <project_vertex>", `#include <project_vertex>${plantVertex}`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>${plantFragmentPars}`)
-      .replace("#include <color_fragment>", `#include <color_fragment>${plantFragment}`);
+      .replace("#include <color_fragment>", `#include <color_fragment>${plantFragment}`)
+      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>${plantGlow}`);
   };
   mat.customProgramCacheKey = () => baseKey + FADE_KEY + (edge ? "e" : "");
 }
 
-function swayMaterial(uTime: { value: number }, side: THREE.Side): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, side });
+/** Tufts of bottom grass per square metre of lakebed: they fill the ground between the beds. */
+export function tuftCount(q: GfxQuality, areaM2: number): number {
+  return Math.min(40000, Math.round(areaM2 * { ultra: 1.1, high: 0.6, low: 0.2 }[q]));
+}
+
+/** Sways the plants of a material (lit, or the depth material that draws their shadow). */
+function sway<M extends THREE.Material>(mat: M, uTime: { value: number }): M {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uTime;
     shader.vertexShader = shader.vertexShader
@@ -57,6 +63,26 @@ function swayMaterial(uTime: { value: number }, side: THREE.Side): THREE.MeshSta
   };
   mat.customProgramCacheKey = () => "plantsway1";
   return mat;
+}
+const swayMaterial = (uTime: { value: number }, side: THREE.Side): THREE.MeshStandardMaterial => sway(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, side }), uTime);
+
+/** A tuft: seven narrow blades leaning out from one root, 1 m tall before scaling. */
+function tuftGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let b = 0; b < 7; b++) {
+    const h = 0.6 + 0.4 * Math.abs(Math.sin(b * 2.7 + 0.6));
+    const blade = new THREE.PlaneGeometry(0.16, h, 1, 2);
+    blade.translate(0, h / 2, 0);
+    const p = blade.attributes.position!;
+    const lean = 0.25 + 0.3 * Math.abs(Math.sin(b * 1.9));
+    for (let i = 0; i < p.count; i++) p.setZ(i, lean * p.getY(i) ** 2 * 1.4);
+    blade.rotateY((b / 7) * Math.PI * 2 + b * 0.35);
+    parts.push(blade);
+  }
+  const g = mergeGeometries(parts, false)!;
+  for (const p of parts) p.dispose();
+  g.computeVertexNormals();
+  return g;
 }
 
 /** One flat blade, base at y = 0, tip at y = 1: 2 columns x 6 rows, a slight curve and a centre crease. */
@@ -118,6 +144,10 @@ function padGeometry(): THREE.BufferGeometry {
 /** Reach (m) of a plant instance past its base on the ground plane: lean, curve, sway, leaf cards; pads by radius. */
 const PLANT_REACH = 1.5;
 const PAD_REACH = 0.6;
+/** Camera in the air: reeds past this distance (m) are thinned to every second one (blades are under a pixel wide there). */
+const AIR_THIN_REEDS_M = { low: 35, high: 55, ultra: 70 };
+/** Camera in the air: bottom grass past this distance (m) is thinned the same way (all qualities). */
+const AIR_THIN_GRASS_M = 8;
 
 /**
  * Reeds (blades), bottom weed (milfoil fronds) and lily pads with stems. Placement is seeded per world.
@@ -212,6 +242,43 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   weeds.instanceMatrix.needsUpdate = true;
   if (weeds.instanceColor) weeds.instanceColor.needsUpdate = true;
 
+  // Bottom grass: small tufts in drifts over the lit part of the bed.
+  const tuftGeo = tuftGeometry();
+  const gr = ctx.rng(9104);
+  const tufts = add(tuftGeo, weedMat, tuftCount(ctx.gfx.quality, w.size * w.size * (w.shape === "river" ? 0.4 : 0.78)));
+  const tuftDark = new THREE.Color(0x35602c);
+  const tuftPale = new THREE.Color(0x8fa045);
+  const tuftMax = tufts.count;
+  n = 0;
+  for (let k = 0; k < tuftMax * 2 && n < tuftMax; k++) {
+    const x = (gr() - 0.5) * w.size;
+    const z = (gr() - 0.5) * w.size;
+    const pick = gr();
+    const yaw = gr() * Math.PI * 2;
+    const size = gr();
+    const tint = gr();
+    if (outside(x, z)) continue;
+    const depth = w.depthAt(x, z);
+    const drift = 0.5 + 0.5 * Math.sin(x * 0.42 + 1.3 * Math.sin(z * 0.23)) * Math.sin(z * 0.37 + 1.1 * Math.sin(x * 0.19));
+    if (depth < 0.35 || pick > drift * drift * 1.5 * (1 - depth / (w.maxDepth * 1.05))) continue;
+    const h = Math.min(depth * 0.5, 0.1 + 0.26 * size * size + 0.08 * drift);
+    tmp.position.set(x, w.bottomY(x, z) - 0.01, z);
+    tmp.rotation.set(0, yaw, 0);
+    tmp.scale.set(h * 0.8, h, h * 0.8);
+    tmp.updateMatrix();
+    tufts.setMatrixAt(n, tmp.matrix);
+    tufts.setColorAt(n, col.copy(tuftDark).lerp(tuftPale, tint * tint));
+    n++;
+  }
+  tufts.count = n;
+  tufts.instanceMatrix.needsUpdate = true;
+  if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
+
+  // their shadows sway with them
+  const depthMat = sway(new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }), ctx.uTime);
+  mats.push(depthMat);
+  reeds.customDepthMaterial = weeds.customDepthMaterial = tufts.customDepthMaterial = depthMat;
+
   // Lily pads over shallow reed and weed areas, with thin stems to the bottom.
   const padGeo = padGeometry();
   const stemGeo = new THREE.CylinderGeometry(0.005, 0.009, 1, 4, 1, true);
@@ -265,12 +332,13 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   pads.instanceMatrix.needsUpdate = stems.instanceMatrix.needsUpdate = true;
   if (pads.instanceColor) pads.instanceColor.needsUpdate = true;
 
-  geos.push(bladeGeo, frondGeo, padGeo, stemGeo);
+  geos.push(bladeGeo, frondGeo, tuftGeo, padGeo, stemGeo);
+  tufts.name = "bottom grass";
   reeds.name = "reed blades";
   weeds.name = "weed fronds";
   pads.name = "lily pads";
   stems.name = "lily stems";
-  const culls = [new InstanceCull(reeds, PLANT_REACH), new InstanceCull(weeds, PLANT_REACH), new InstanceCull(pads, PAD_REACH), new InstanceCull(stems, PAD_REACH)];
+  const culls = [new InstanceCull(reeds, PLANT_REACH, AIR_THIN_REEDS_M[ctx.gfx.quality]), new InstanceCull(weeds, PLANT_REACH), new InstanceCull(tufts, 0.5, AIR_THIN_GRASS_M), new InstanceCull(pads, PAD_REACH), new InstanceCull(stems, PAD_REACH)];
   return {
     padSpots,
     update(view) {

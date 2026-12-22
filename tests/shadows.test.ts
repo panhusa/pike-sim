@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, plantShadows, fishShadow, logShadows, shadowStrength } from "../src/render/shadows";
+import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, plantShadows, fishShadow, logShadows, shadowStrength, sunShadows } from "../src/render/shadows";
 import { createWaterUniforms } from "../src/render/water";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import type { GfxSettings } from "../src/render/gfxSettings";
@@ -9,7 +9,7 @@ import { presetSettings } from "../src/sim/settings";
 import { defaultParams } from "../src/sim/params";
 import { startLengthCm } from "../src/sim/nursery";
 
-function makeCtx(quality: GfxSettings["quality"]): { ctx: RenderCtx; sim: Simulation } {
+function makeCtx(quality: GfxSettings["quality"], style: GfxSettings["style"] = "stylised"): { ctx: RenderCtx; sim: Simulation } {
   const settings = { ...presetSettings("natural", "permadeath", defaultParams), map: "lake" as const, chill: true, big: true, growthMul: 1, startCm: 22 };
   const sim = new Simulation({ seed: 7, settings });
   sim.addPlayer(startLengthCm(settings, sim.p));
@@ -18,7 +18,7 @@ function makeCtx(quality: GfxSettings["quality"]): { ctx: RenderCtx; sim: Simula
     camera: new THREE.PerspectiveCamera(),
     renderer: {} as THREE.WebGLRenderer,
     sim,
-    gfx: { style: "realistic", quality, qualityChosen: true },
+    gfx: { style, quality, qualityChosen: true },
     uTime: { value: 0 },
     water: createWaterUniforms(sim.world.maxDepth),
     rng: (salt) => seededRng(sim.seed * 2654435761 + salt),
@@ -131,13 +131,15 @@ describe("buildShadows", () => {
     sh.dispose();
     expect(ctx.scene.getObjectByName("bed shadows")).toBeUndefined();
   });
-  it("builds in the stylised look too", () => {
-    const { ctx } = makeCtx("high");
-    ctx.gfx = { ...ctx.gfx, style: "stylised" };
-    const sh = buildShadows(ctx);
-    sh.update(env);
-    expect((ctx.scene.getObjectByName("bed shadows") as THREE.InstancedMesh).count).toBeGreaterThan(0);
-    sh.dispose();
+  it("leaves the realistic look to the sun's shadow map: never both kinds of shadow", () => {
+    for (const q of ["high", "ultra"] as const) {
+      const { ctx } = makeCtx(q, "realistic");
+      expect(sunShadows(ctx.gfx)).toBe(true);
+      buildShadows(ctx).update(env);
+      expect(ctx.scene.getObjectByName("bed shadows")).toBeUndefined();
+      expect(sunShadows(makeCtx(q).ctx.gfx)).toBe(false);
+    }
+    expect(sunShadows(makeCtx("low", "realistic").ctx.gfx)).toBe(false);
   });
   it("culls casters beyond the view radius", () => {
     const { ctx } = makeCtx("high");

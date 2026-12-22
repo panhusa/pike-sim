@@ -15,7 +15,11 @@ import { placePlayerNearPrey, Simulation, type SimEvent } from "./sim/simulation
 import { AdaptiveResolution, stepPlan } from "./ui/frameBudget";
 import { GameSession } from "./ui/gameSession";
 import { BurstOutcomes, catchText } from "./ui/outcome";
-import { hideOverlay, showDeath, showLoading, showOnlineDeath, showPause, showStart, type NewLifeConfig } from "./ui/screens";
+import { hideOverlay } from "./ui/dom";
+import type { NewLifeConfig } from "./ui/newLife";
+import { showDeath, showLoading, showOnlineDeath, showPause } from "./ui/screens";
+import type { SettingsPrefs } from "./ui/settingsRows";
+import { showStart, type StartMenu } from "./ui/startMenu";
 import { isTouchDevice, loadControlMode, mountTouchControls, requestMotionPermission, saveControlMode, type ControlMode, type TouchControls, type TouchInput } from "./ui/touch";
 import { persistDeath, persistNewLife } from "./ui/policy";
 import { browserStorage, type SaveStore } from "./ui/storage";
@@ -28,6 +32,7 @@ import { RecControl } from "./ui/recControl";
 import { OnlineHud } from "./ui/onlineHud";
 import { updateHunting } from "./ui/huntingHud";
 import { joinLake, loadName, onlinePlayers, openLake, saveName, waitFor, type Net } from "./net/lobby";
+import { speciesOf } from "./species/profiles";
 import { EGG_LENGTH_CM, placeInWeedBed, startLengthCm } from "./sim/nursery";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -393,7 +398,8 @@ function newLife(settings: SimSettings, seed: number): void {
   s.arcade = true;
   placeStart(s, pl);
   performance.measure("pike:sim", "pike:sim0");
-  void enter(s).then((ok) => ok && say(`You are a ${pl.sex} pike`));
+  const kind = speciesOf(settings.species).label.toLowerCase();
+  void enter(s).then((ok) => ok && say(`You are a ${pl.sex} ${kind}`));
   performance.mark("pike:save0");
   if (!persistNewLife(store, settings.deathMode, toSaveFile(s, new Date()))) warnSaveFailed();
   performance.measure("pike:save", "pike:save0");
@@ -451,6 +457,14 @@ function respawnOnline(): void {
   );
 }
 
+let startMenu: StartMenu | null = null;
+const settingsPrefs = (): SettingsPrefs => ({
+  controls: controlsPref,
+  mouse: touchOn ? undefined : mousePref,
+  gfx: gfxPref,
+  padSetup: touchOn ? undefined : () => openPadSetup(gamepad.maps),
+});
+
 function openMenu(): void {
   mode = "menu";
   touch?.dispose();
@@ -459,7 +473,7 @@ function openMenu(): void {
   if (document.pointerLockElement) document.exitPointerLock?.();
   const seed = query.get("seed");
   performance.mark("pike:menu0");
-  showStart(
+  startMenu = showStart(
     overlay,
     listSlots(saveStorage),
     saveStorage !== null,
@@ -485,11 +499,10 @@ function openMenu(): void {
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       },
-      controls: controlsPref,
       online: { name: myName, onHost: hostGame, onJoin: joinGame },
-      mouse: touchOn ? undefined : mousePref,
-      gfx: gfxPref,
-      padSetup: touchOn ? undefined : () => openPadSetup(gamepad.maps),
+      prefs: settingsPrefs(),
+      gfx,
+      touch: touchOn,
     },
     seed === null ? undefined : Number(seed),
   );
@@ -518,11 +531,8 @@ function pause(): void {
       autosave();
       openMenu();
     },
-    controlsPref,
+    settingsPrefs(),
     net ? (net.kind === "host" ? `You are hosting lake ${net.host.code}.` : "You are in a friend's lake.") : undefined,
-    touchOn ? undefined : mousePref,
-    gfxPref,
-    touchOn ? undefined : () => openPadSetup(gamepad.maps),
   );
 }
 
@@ -558,7 +568,7 @@ function die(noOffspring = false, persist = true): void {
     overlay,
     s,
     dm,
-    { rewindDay, offspringLiving: opts.living, offspringCohorts: opts.cohorts, noOffspring },
+    { rewindDay, offspringLiving: opts.living, offspringCohorts: opts.cohorts, noOffspring, species: sim.settings.species },
     {
       onNew: () => newLife(lastSettings, Math.floor(Math.random() * 1e9)),
       onRewind() {
@@ -630,11 +640,13 @@ let stepMs = 0;
 function probeQuality(dt: number): void {
   if (fpsProbe.done || !view) return;
   fpsProbe.acc += dt;
+  if (fpsProbe.acc < 0) return;
   fpsProbe.frames++;
   if (fpsProbe.acc < 3) return;
   fpsProbe.done = true;
   const next = autoQuality(gfx, fpsProbe.frames / fpsProbe.acc);
   if (next.quality === gfx.quality) return;
+  if (next.quality !== "low") fpsProbe = { acc: -1, frames: 0, done: false }; // one step down: measure again after it settles
   gfx = next; // not saved: an automatic drop is re-measured next session
   view.setGfx(gfx);
   adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio());
@@ -643,6 +655,8 @@ function probeQuality(dt: number): void {
 let last = performance.now();
 /** The overlay's main button (keyboard Enter / gamepad A on a menu): resume, continue, respawn or start. */
 function overlayDefault(): HTMLButtonElement | null {
+  const marked = overlay.querySelector<HTMLButtonElement>("button[data-default]");
+  if (marked) return marked;
   const btns = [...overlay.querySelectorAll("button")];
   for (const label of ["Resume", "Continue", "Respawn", "Start a new life"]) {
     const b = btns.find((x) => x.textContent === label && !x.disabled);
@@ -657,6 +671,7 @@ addEventListener("keydown", (e) => {
   overlayDefault()?.click();
 });
 
+let padCentred = true;
 /** Gamepad buttons and keyboard/stick steering, once per rendered frame. */
 function padAndKeys(frameDt: number): void {
   if (padSetupOpen()) {
@@ -666,6 +681,14 @@ function padAndKeys(frameDt: number): void {
   pad = gamepad.read();
   if (pad.minimap) say(minimap.toggle() ? "Minimap on" : "Minimap off");
   if (mode !== "playing") {
+    if (mode === "menu") {
+      // the stick pages through the animals, one per push
+      if (Math.abs(pad.turn) < 0.3) padCentred = true;
+      else if (padCentred && Math.abs(pad.turn) > 0.6) {
+        padCentred = false;
+        startMenu?.step(Math.sign(pad.turn));
+      }
+    }
     if (pad.pause && mode === "paused") overlayDefault()?.click();
     else if (pad.strike) overlayDefault()?.click();
     return;
@@ -689,7 +712,13 @@ function frame(now: number): void {
   const frameDt = Math.min(0.1, (now - last) / 1000);
   last = now;
   padAndKeys(frameDt);
-  if (sim && view) {
+  if (mode !== shownMode) {
+    shownMode = mode;
+    document.body.classList.toggle("playing", mode === "playing");
+    if (mode === "menu") toggleKeys(false);
+  }
+  // behind the start screen nothing of the last life is drawn or stepped
+  if (sim && view && mode !== "menu") {
     let restText = "";
     const alive = !!sim.player()?.alive;
     if (net?.kind === "guest") {
@@ -731,11 +760,6 @@ function frame(now: number): void {
       minimap.show();
       minimap.update(frameDt, sim, pl);
     } else minimap.hide();
-    if (mode !== shownMode) {
-      shownMode = mode;
-      document.body.classList.toggle("playing", mode === "playing");
-      if (mode === "menu") toggleKeys(false);
-    }
     (window as unknown as { __pike: unknown }).__pike = { sim, view, player: pl };
   }
   requestAnimationFrame(frame);

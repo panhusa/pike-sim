@@ -21,6 +21,11 @@ uniform float uWaterFloor;
 uniform float uWaterMaxDepth;
 uniform float uWaterBands;
 uniform float uToon;
+uniform vec3 uSunColor;
+#ifndef PIKE_SUN
+#define PIKE_SUN
+uniform vec3 uWaterSun; // toward the sun as refracted into the water; its length is the daylight 0..1
+#endif
 
 // Water colour at a depth: shallow -> deep, smoothstep over the lake's max depth.
 vec3 waterTint(float depthM) {
@@ -29,10 +34,17 @@ vec3 waterTint(float depthM) {
   return mix(uWaterShallow, uWaterDeep, t * t * (3.0 - 2.0 * t));
 }
 
-// In-scattered water colour along a ray from the camera to a world point.
-vec3 waterRayTint(vec3 wp) {
-  return waterTint(mix(max(0.0, -cameraPosition.y), max(0.0, -wp.y), 0.5));
+// Light scattered toward the eye by the water itself, looking along dir: the one colour everything fades to (objects,
+// surface and background alike, so nothing ends in an edge). Brighter up, darker down, a glow toward the sun.
+vec3 waterInscatter(vec3 dir) {
+  float camD = max(0.0, -cameraPosition.y);
+  float reach = min(4.0, 1.3 / uWaterDensity);
+  vec3 c = waterTint(max(0.0, camD - dir.y * reach));
+  if (uWaterBands > 1.0) return c;
+  float s = max(dot(dir, uWaterSun), 0.0);
+  return c * (1.0 + mix(vec3(1.0), uSunColor * vec3(1.0, 1.15, 1.0), 0.5) * exp(-camD * 0.16) * (0.5 * pow(s, 3.0) + 0.6 * pow(s, 14.0)));
 }
+vec3 waterRayTint(vec3 wp) { return waterInscatter(normalize(wp - cameraPosition)); }
 
 // Depth tint (red is absorbed first on the way down), a moonlit-blue minimum ambient term so dark scenes stay
 // readable, then distance absorption.
@@ -47,9 +59,10 @@ float underwaterShare(vec3 wp) {
 vec3 waterVolume(vec3 col, vec3 albedo, vec3 wp) {
   float share = underwaterShare(wp);
   if (share <= 0.0) return col; // in the air, seen from the air
-  col *= exp(-max(0.0, -wp.y) * uWaterDensity * 0.5 * vec3(1.5, 0.85, 0.95));
+  col *= exp(-max(0.0, -wp.y) * uWaterDensity * 0.18 * vec3(2.0, 0.75, 1.0));
   col = max(col, albedo * uWaterFloor * vec3(0.85, 0.95, 1.15));
-  float f = 1.0 - exp(-uWaterDensity * length(wp - cameraPosition) * share);
+  // red goes first, green last
+  vec3 f = 1.0 - exp(-uWaterDensity * length(wp - cameraPosition) * share * vec3(1.35, 1.0, 1.08));
   return mix(col, waterRayTint(wp), f);
 }`;
 

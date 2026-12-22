@@ -1,0 +1,183 @@
+/* Menus: the start screen, and the loading, pause and death dialogs. Colours are taken from the lake and its fish:
+   deep water, bone-white belly, pike-spot yellow, rudd-fin red. */
+@font-face {
+  font-family: "Anybody";
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 50% 150%;
+  src: url(./fonts/anybody-latin-wdth.woff2) format("woff2");
+}
+
+#overlay {
+  --deep: #0d2b2d;
+  --ink: #07191a;
+  --bone: #f0f1de;
+  --mist: #b4cdbf;
+  --spot: #e2d88c;
+  --rudd: #f08a68;
+  position: fixed; inset: 0; z-index: 10; display: none; align-items: center; justify-content: center; overflow: auto;
+  background: rgba(7, 25, 26, .87); color: var(--bone); font: 15px/1.45 system-ui, sans-serif;
+}
+#overlay h1, #overlay h2, #overlay h3, #overlay button, #overlay .brand { font-family: "Anybody", system-ui, sans-serif; }
+#overlay h2 { margin: 22px 0 8px; font-size: 20px; font-weight: 700; }
+#overlay h3 { margin: 22px 0 4px; font-size: 16px; font-weight: 700; }
+#overlay p { margin: 6px 0; color: var(--mist); max-width: 62ch; }
+#overlay ul { margin: 6px 0; padding-left: 20px; color: var(--mist); }
+#overlay .warn { color: var(--rudd); }
+#overlay [hidden] { display: none !important; }
+
+#overlay button {
+  min-height: 44px; padding: 8px 18px; border: 0; border-radius: 4px 14px 14px 4px; cursor: pointer;
+  background: rgba(240, 241, 222, .16); color: var(--bone); font-size: 15px; font-weight: 600;
+}
+#overlay button:hover { background: rgba(240, 241, 222, .28); }
+#overlay button.main { background: var(--spot); color: var(--ink); font-weight: 800; }
+#overlay button.main:hover { background: #f1e9a8; }
+#overlay button.danger { background: none; color: var(--rudd); }
+#overlay button.danger:hover { background: rgba(240, 138, 104, .18); }
+#overlay button.plain { justify-self: start; background: none; padding: 8px 12px; }
+#overlay .rows > button.plain { margin-left: -12px; }
+#overlay button.plain:hover { background: rgba(240, 241, 222, .16); }
+#overlay button:disabled { opacity: .5; cursor: default; }
+#overlay :focus-visible { outline: 3px solid var(--spot); outline-offset: 2px; }
+#overlay .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 6px; }
+
+/* labelled settings, one to a line */
+#overlay .rows { display: grid; gap: 12px; }
+#overlay .rows label { display: grid; gap: 4px; color: var(--mist); font-size: 14px; }
+#overlay .rows label.check { grid-template-columns: auto 1fr; align-items: center; gap: 10px; }
+#overlay .inline { display: flex; gap: 10px; }
+#overlay select, #overlay input {
+  box-sizing: border-box; font: inherit; font-size: 16px; min-height: 40px; width: 100%; padding: 6px 10px;
+  color: var(--bone); background: rgba(7, 25, 26, .7); border: 1px solid rgba(180, 205, 191, .4); border-radius: 4px;
+}
+#overlay input[type=checkbox] { width: 22px; min-height: 22px; margin: 0; accent-color: var(--spot); }
+#overlay input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--spot); }
+#overlay .slider { display: grid; grid-template-columns: 1fr 3.5em; align-items: center; gap: 10px; }
+#overlay output { color: var(--bone); font-variant-numeric: tabular-nums; }
+#overlay input.code { width: 9em; text-transform: uppercase; letter-spacing: 2px; }
+
+/* dialogs over the game */
+#overlay .dialog { box-sizing: border-box; width: min(520px, 100vw); max-height: 100%; padding: 28px 24px; }
+#overlay .dialog h1 { margin: 0 0 8px; font-size: 44px; line-height: 1.05; font-weight: 800; font-stretch: 120%; }
+#overlay .dialog.loading { text-align: center; }
+
+/* --- start screen --- */
+#overlay .start {
+  position: relative; box-sizing: border-box; width: 100%; height: 100%; min-height: 560px; overflow: hidden;
+  display: grid; grid-template: auto auto 1fr auto auto / minmax(350px, 29vw) minmax(0, 1fr);
+  grid-template-areas: "bar bar" "who stage" "who stage" "go stage" "strip strip";
+  padding: 0 clamp(16px, 3.6vw, 56px);
+  background: linear-gradient(#2c6663, #17403f 55%, #12302b);
+}
+#overlay .live { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .6s; touch-action: pan-y; cursor: grab; }
+#overlay .live:active { cursor: grabbing; }
+#overlay .lit .live { opacity: 1; }
+#overlay .shade {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, rgba(9, 34, 36, .8), rgba(9, 34, 36, .45) 26%, transparent 46%), linear-gradient(0deg, rgba(9, 34, 36, .9), transparent 30%);
+}
+#overlay .topbar, #overlay .who, #overlay .stage, #overlay .go, #overlay .strip { position: relative; pointer-events: none; }
+#overlay .start button { pointer-events: auto; }
+
+#overlay .topbar { grid-area: bar; display: flex; justify-content: space-between; align-items: center; padding: 12px 0; }
+#overlay .brand { font-size: 17px; font-weight: 800; font-stretch: 125%; color: var(--spot); white-space: nowrap; }
+#overlay .topbar nav { display: flex; }
+
+#overlay .who { grid-area: who; z-index: 1; }
+#overlay .title { margin: 0; width: max-content; font-size: clamp(56px, 9.2vw, 132px); line-height: .98; font-weight: 800; white-space: nowrap; text-shadow: 0 2px 30px rgba(7, 25, 26, .5); }
+#overlay .blurb { font-size: 18px; color: var(--bone); max-width: 26ch; }
+#overlay .kind { font-size: 14px; max-width: 32ch; }
+#overlay .stats { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; align-items: center; margin: 16px 0 12px; max-width: 280px; font-size: 14px; color: var(--mist); }
+#overlay .stats dd { margin: 0; height: 6px; background: rgba(240, 241, 222, .18); }
+#overlay .stats i { display: block; height: 100%; background: var(--bone); transition: width .35s; }
+
+#overlay .stage { grid-area: stage; display: grid; grid-template: 1fr auto / auto 1fr auto; align-items: center; min-height: 0; }
+#overlay .tank { align-self: stretch; }
+#overlay button.arrow { min-width: 44px; padding: 0 0 5px; font-size: 40px; line-height: 1; font-weight: 300; background: none; }
+#overlay button.arrow:hover { background: rgba(240, 241, 222, .16); }
+/* the measuring board: a strip of varnished wood with burnt-in marks, zero at the nose */
+#overlay .ruler { grid-column: 2; height: 34px; margin-bottom: 18px; background: linear-gradient(#cdb179, #b5965c); color: #2b1d0a; border-radius: 2px; box-shadow: 0 6px 18px rgba(7, 25, 26, .45); }
+#overlay .ruler::after { content: ""; position: absolute; right: -9px; bottom: 0; width: 9px; height: 56px; background: #97763f; border-radius: 2px 2px 0 0; }
+#overlay .ruler { position: relative; }
+#overlay .ruler[data-body=crayfish] { margin-inline: 16%; }
+#overlay .ruler[data-body=crab] { margin-inline: 30%; }
+#overlay .ruler i { position: absolute; top: 0; width: 1px; height: 7px; background: currentColor; }
+#overlay .ruler i.major { height: 13px; width: 2px; }
+#overlay .ruler b { position: absolute; top: 13px; right: 0; transform: translateX(50%); font: 700 13px/1.3 "Anybody", system-ui, sans-serif; white-space: nowrap; }
+#overlay .ruler i:first-child b { transform: none; right: 5px; }
+#overlay .ruler i.end { left: 0; right: auto !important; }
+#overlay .ruler i.end b { right: auto; left: 5px; transform: none; }
+
+#overlay .go { grid-area: go; padding-bottom: 12px; }
+#overlay .go button.main { min-height: 56px; padding: 10px 26px; font-size: 20px; }
+#overlay .go .line { margin: 0 0 2px; color: var(--bone); font-size: 14px; }
+#overlay .go button.change { min-height: 32px; padding: 4px 0; background: none; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--bone); }
+#overlay .go button.change u { color: var(--spot); text-underline-offset: 3px; }
+#overlay .go .how { margin: 0; font-size: 14px; }
+
+#overlay .strip { grid-area: strip; display: flex; align-items: stretch; gap: 2px; margin: 0 calc(-1 * clamp(16px, 3.6vw, 56px)); padding: 0 clamp(16px, 3.6vw, 56px) 14px; overflow-x: auto; scrollbar-width: none; pointer-events: auto; }
+#overlay .strip::-webkit-scrollbar { display: none; }
+#overlay button.card { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 7px; min-width: 56px; height: 88px; padding: 8px 5px; border-radius: 4px; background: none; color: var(--mist); font: 13px/1.15 system-ui, sans-serif; max-width: 108px; }
+#overlay button.card:hover { background: rgba(240, 241, 222, .1); color: var(--bone); }
+#overlay button.card i { display: block; background: currentColor; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; margin-block: auto; }
+#overlay button.card[aria-checked=true] { color: var(--spot); background: rgba(7, 25, 26, .55); }
+
+/* side sheets */
+#overlay .sheet { position: absolute; z-index: 3; top: 0; right: 0; bottom: 0; box-sizing: border-box; width: min(430px, 100%); padding: 12px 24px 24px; overflow: auto; background: #0b2628; animation: sheet .22s ease-out; }
+#overlay .sheet header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+#overlay .sheet h2 { margin: 0; font-size: 26px; font-stretch: 115%; }
+@keyframes sheet { from { transform: translateX(40px); opacity: 0; } }
+#overlay .save { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 10px 0; border-top: 1px solid rgba(180, 205, 191, .25); color: var(--mist); }
+#overlay .save span { flex: 1 0 100%; }
+
+/* short windows: say less rather than run into the buttons */
+@media (max-height: 700px) and (min-width: 861px) {
+  #overlay .kind { display: none; }
+  #overlay .title { font-size: clamp(56px, 7.6vw, 104px); }
+}
+@media (max-height: 620px) and (min-width: 861px) {
+  #overlay .topbar { padding: 4px 0; }
+  #overlay .go .how { display: none; }
+  #overlay .stats { margin: 6px 0; gap: 3px 14px; }
+  #overlay .blurb { margin: 2px 0; max-width: 40ch; font-size: 16px; }
+  #overlay .title { font-size: clamp(48px, 6.4vw, 76px); }
+  #overlay .go .actions { margin-top: 6px; }
+  #overlay .go button.main { min-height: 46px; padding: 8px 20px; font-size: 18px; }
+}
+/* phones held upright, and narrow windows: one column, the animal under its name */
+@media (max-width: 860px) {
+  #overlay .start { grid-template: auto auto minmax(170px, 1fr) auto auto / minmax(0, 1fr); grid-template-areas: "bar" "who" "stage" "go" "strip"; min-height: 600px; }
+  #overlay .topbar { padding: 6px 0; }
+  #overlay .brand { font-size: 14px; font-stretch: 100%; }
+  #overlay .topbar nav { margin-right: -12px; }
+  #overlay button.plain { padding: 8px 7px; font-size: 14px; }
+  #overlay .title { font-size: clamp(52px, 17vw, 104px); }
+  #overlay .blurb { max-width: none; margin: 4px 0; font-size: 16px; }
+  #overlay .stats { grid-template-columns: auto 1fr auto 1fr; max-width: none; margin: 8px 0; gap: 6px 10px; }
+  #overlay .kind { max-width: none; }
+  #overlay .shade { background: linear-gradient(180deg, rgba(9, 34, 36, .75), transparent 45%), linear-gradient(0deg, rgba(9, 34, 36, .95), rgba(9, 34, 36, .6) 28%, transparent 48%); }
+  #overlay .stage { margin-inline: -10px; }
+  #overlay .go .actions { margin-top: 4px; }
+  #overlay .go .actions button { flex: 1 1 auto; }
+}
+@media (max-width: 400px) {
+  #overlay .brand span { display: none; }
+}
+/* phones on their side */
+@media (max-height: 520px) and (min-width: 861px), (max-height: 520px) and (orientation: landscape) {
+  #overlay .start { min-height: 330px; grid-template: auto auto 1fr auto / minmax(260px, 38vw) minmax(0, 1fr); grid-template-areas: "bar bar" "who stage" "go stage" "strip strip"; }
+  #overlay .topbar { padding: 2px 0; }
+  #overlay .title { font-size: clamp(36px, 7vw, 60px); }
+  #overlay .stats, #overlay .kind, #overlay .go .how { display: none; }
+  #overlay .blurb { margin: 2px 0; font-size: 15px; }
+  #overlay .go { padding-bottom: 4px; }
+  #overlay .go .actions { margin: 4px 0; }
+  #overlay .go button.main { min-height: 44px; font-size: 17px; padding: 8px 18px; }
+  #overlay .ruler { margin-bottom: 6px; }
+  #overlay button.card { height: 58px; padding: 4px 9px; }
+  #overlay .strip { padding-bottom: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #overlay * { transition: none !important; animation: none !important; }
+}

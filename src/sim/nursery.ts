@@ -43,7 +43,20 @@ export const ARCADE_GAIN = 0.012;
 /** Length gain fraction for one catch of a game pike past the nursery; tapers above 50 cm. */
 export function arcadeGain(pikeCm: number, preyCm: number, growthMul = 1): number {
   const rel = clamp(preyCm / (0.4 * pikeCm), 0.4, 1.5);
-  return ARCADE_GAIN * Math.max(1, growthMul) * rel * Math.min(1, 50 / pikeCm);
+  return ARCADE_GAIN * Math.max(1, growthMul) * rel * Math.min(1, 50 / pikeCm) * legendTaper(pikeCm);
+}
+
+/** Game growth stops here (cm): about the biggest pike ever recorded. */
+export const GAME_MAX_CM = 140;
+/** Length (cm) from which growth slows toward GAME_MAX_CM: the Legend stage. */
+export const LEGEND_CM = 100;
+
+/**
+ * Share of the arcade length gain left: 1 up to LEGEND_CM, then falling linearly to 0 at GAME_MAX_CM.
+ * Without it a Legend kept adding ~0.7 cm a catch for ever (life-bot: 155 cm after 40 min at Growth x1).
+ */
+export function legendTaper(pikeCm: number): number {
+  return clamp((GAME_MAX_CM - pikeCm) / (GAME_MAX_CM - LEGEND_CM), 0, 1);
 }
 
 /** Game growth from one catch: nursery rules under NURSERY_END_CM, else a length gain on top of the stomach model. */

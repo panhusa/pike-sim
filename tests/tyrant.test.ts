@@ -304,5 +304,29 @@ describe("lake tyrant", () => {
     expect(sim.tyrant).toBeNull();
     sim.time += 120;
     expect(caller.tick(sim)).toBeNull();
-  });
+  }, 30000); // two 8 s leave windows stepped at 60 Hz
+
+  it("host paused: a guest's tyrant still comes back; the held host keeps its place in the queue", () => {
+    const { sim, pl } = setup(true, 74);
+    const g = sim.addHuman(74);
+    const caller = new TyrantCaller();
+    caller.tick(sim, pl.id);
+    g.lengthCm = 75.2;
+    expect(caller.tick(sim, pl.id)).not.toBeNull();
+    expect(sim.tyrant?.targetId).toBe(g.id);
+    // the host's pike crosses too while it is paused: it waits
+    pl.lengthCm = 75.2;
+    sim.tyrant!.t = 1e9; // the guest's fight times out: "left"
+    for (let i = 0; i < 9 / DT && sim.tyrant; i++) {
+      sim.step(DT);
+      caller.tick(sim, pl.id);
+    }
+    expect(sim.tyrant).toBeNull();
+    expect(caller.waiting).toEqual([pl.id]);
+    sim.time += 61;
+    // the guest's return goes ahead of the held host
+    expect(caller.tick(sim, pl.id)).not.toBeNull();
+    expect(sim.tyrant?.targetId).toBe(g.id);
+    expect(caller.waiting).toEqual([pl.id]);
+  }, 30000);
 });

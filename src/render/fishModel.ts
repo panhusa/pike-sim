@@ -3,8 +3,8 @@
  * lateral Z. The body is lofted through measured profiles (dorsal height, ventral depth, half width)
  * with a superellipse cross-section; eyes are real spheres; fins are multi-row membranes with
  * species outlines. Attributes for the skin shader:
- *   aPart  0 body, 1 fin, 2 eye
- *   aUV    body: (along 0 nose..1 tail, around 0 belly..1 back); fin: (base 0..1, base->tip 0..1); eye: (angle from pupil /pi, 0)
+ *   aPart  0 body, 1 fin, 2 eye, 3 barbel (whisker)
+ *   aUV    body: (along 0 nose..1 tail, around 0 belly..1 back); fin: (base 0..1, base->tip 0..1); eye: (angle from pupil /pi, 0); barbel: (base 0..1 tip, 0)
  *   aFin   fin id (FIN.*), -1 off fins
  */
 import * as THREE from "three";
@@ -25,6 +25,18 @@ interface FinOutline {
   sweep: number;
 }
 
+/** A whisker, or a mirrored pair of them. Lengths are fractions of total length. */
+export interface Barbel {
+  /** root on the head: along the body, height as a fraction of the local half-height, and 0 (midline, one whisker) .. 1 (on the skin, a pair) */
+  t: number;
+  yFrac: number;
+  side: number;
+  len: number;
+  /** direction it leaves the skin: forward, up, outward */
+  dir: [number, number, number];
+  r: number;
+}
+
 export interface Anatomy {
   body: Key[];
   /** cross-section squareness: 2 = ellipse, higher = boxier */
@@ -40,6 +52,11 @@ export interface Anatomy {
   caudal: { len: number; span: number; fork: number };
   pectoral: { t: number; len: number };
   pelvic: { t: number; len: number };
+  barbels?: Barbel[];
+  /** hard spines hold the front dorsal fin up: the membrane dips deeply between them */
+  spiny?: boolean;
+  /** swims like a snake: the wave runs through the whole body, not just the tail (see fish.ts) */
+  snake?: boolean;
 }
 
 const bump = (u: number, peak: number, sharp = 1): number => Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, u))), sharp) * peak;
@@ -74,8 +91,8 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
   perch: {
     body: [
       [0, 0.006, 0.006, 0.008],
-      [0.04, 0.03, 0.022, 0.02],
-      [0.1, 0.062, 0.045, 0.036],
+      [0.04, 0.042, 0.031, 0.026],
+      [0.1, 0.07, 0.052, 0.04],
       [0.2, 0.1, 0.07, 0.052],
       [0.32, 0.12, 0.085, 0.058],
       [0.45, 0.115, 0.088, 0.055],
@@ -88,6 +105,7 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
     gillT: 0.27,
     eye: { t: 0.105, yFrac: 0.45, r: 0.02 },
     mouth: { tEnd: 0.075, yFrac: 0.05 },
+    spiny: true,
     dorsal1: { t0: 0.3, t1: 0.53, h: (u) => 0.03 + 0.085 * Math.pow(1 - u, 0.6) * Math.min(1, u * 8 + 0.4), sweep: 0.03 },
     dorsal2: { t0: 0.56, t1: 0.76, h: (u) => 0.02 + bump(u * 0.9 + 0.08, 0.06, 0.6), sweep: 0.03 },
     anal: { t0: 0.62, t1: 0.76, h: (u) => 0.02 + bump(u * 0.9 + 0.08, 0.05, 0.6), sweep: 0.025 },
@@ -98,8 +116,8 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
   roach: {
     body: [
       [0, 0.006, 0.006, 0.007],
-      [0.04, 0.028, 0.024, 0.018],
-      [0.1, 0.06, 0.052, 0.033],
+      [0.04, 0.04, 0.034, 0.024],
+      [0.1, 0.068, 0.058, 0.036],
       [0.2, 0.095, 0.08, 0.045],
       [0.33, 0.115, 0.095, 0.048],
       [0.46, 0.112, 0.095, 0.046],
@@ -121,8 +139,8 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
   rudd: {
     body: [
       [0, 0.006, 0.006, 0.007],
-      [0.04, 0.026, 0.026, 0.018],
-      [0.1, 0.056, 0.058, 0.034],
+      [0.04, 0.038, 0.037, 0.024],
+      [0.1, 0.064, 0.065, 0.037],
       [0.2, 0.09, 0.092, 0.046],
       [0.33, 0.105, 0.108, 0.049],
       [0.46, 0.1, 0.106, 0.046],
@@ -145,8 +163,8 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
   bream: {
     body: [
       [0, 0.006, 0.006, 0.006],
-      [0.04, 0.03, 0.026, 0.016],
-      [0.1, 0.09, 0.07, 0.027],
+      [0.04, 0.05, 0.042, 0.02],
+      [0.1, 0.1, 0.08, 0.029],
       [0.2, 0.16, 0.12, 0.034],
       [0.32, 0.2, 0.15, 0.037],
       [0.44, 0.19, 0.15, 0.036],
@@ -188,13 +206,20 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
     caudal: { len: 0.14, span: 0.14, fork: 0.0 },
     pectoral: { t: 0.24, len: 0.1 },
     pelvic: { t: 0.45, len: 0.085 },
+    // one tiny whisker at each corner of the mouth
+    barbels: [{ t: 0.035, yFrac: -0.2, side: 0.95, len: 0.018, dir: [0.1, -0.8, 0.5], r: 0.0022 }],
   },
 };
+
+/** Bluntness of the snout ahead of the second profile key: 1 = a cone, 0.5 = a half circle. */
+const SNOUT = 0.52;
 
 /** Catmull-Rom through the keys for column `col` (1 top, 2 bottom, 3 width); clamps outside the body. */
 export function profile(keys: Key[], col: 1 | 2 | 3, t: number): number {
   const n = keys.length;
   if (t <= keys[0]![0]) return keys[0]![col];
+  // the snout is rounded off, not drawn out to a needle
+  if (t < keys[1]![0]) return Math.max(keys[0]![col], keys[1]![col] * Math.pow(t / keys[1]![0], SNOUT));
   if (t >= keys[n - 1]![0]) return keys[n - 1]![col];
   let i = 0;
   while (i < n - 2 && t > keys[i + 1]![0]) i++;
@@ -206,6 +231,10 @@ export function profile(keys: Key[], col: 1 | 2 | 3, t: number): number {
   return Math.max(0.002, v);
 }
 
+const step = (a: number, b: number, x: number): number => {
+  const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return u * u * (3 - 2 * u);
+};
 const sgnPow = (v: number, e: number): number => Math.sign(v) * Math.pow(Math.abs(v), e);
 
 interface Builder {
@@ -242,14 +271,16 @@ export interface FishDetail {
   finCols: number;
   finRows: number;
   eyeSeg: number;
+  /** barbel rings and sides; 0 leaves them out */
+  whisker: number;
 }
 
 /** `far` is Low quality's distant-fish variant (High uses `low` there); see FISH_LOD_NEAR_M in fish.ts. */
 export const DETAIL: Record<"high" | "low" | "hero" | "far", FishDetail> = {
-  hero: { along: 110, around: 36, finCols: 22, finRows: 5, eyeSeg: 18 },
-  high: { along: 56, around: 22, finCols: 12, finRows: 3, eyeSeg: 10 },
-  low: { along: 32, around: 14, finCols: 7, finRows: 2, eyeSeg: 8 },
-  far: { along: 20, around: 10, finCols: 5, finRows: 1, eyeSeg: 6 },
+  hero: { along: 110, around: 36, finCols: 22, finRows: 5, eyeSeg: 18, whisker: 12 },
+  high: { along: 56, around: 22, finCols: 12, finRows: 3, eyeSeg: 10, whisker: 7 },
+  low: { along: 32, around: 14, finCols: 7, finRows: 2, eyeSeg: 8, whisker: 4 },
+  far: { along: 20, around: 10, finCols: 5, finRows: 1, eyeSeg: 6, whisker: 0 },
 };
 
 /** Build the full fish (body, fins, eyes) for a species at a detail level. */
@@ -267,10 +298,12 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
   const bodyPoint = (t: number, ang: number): [number, number, number] => {
     const s = Math.sin(ang);
     const c = Math.cos(ang);
-    const h = s >= 0 ? top(t) : bot(t);
+    // the gill cover stands proud of the body behind it (only worth it where there are rows enough to show the step)
+    const cover = detail.along < 50 ? 1 : 1 + 0.05 * step(a.gillT - 0.1, a.gillT - 0.012, t) * (1 - step(a.gillT - 0.004, a.gillT + 0.018, t)) * (0.35 + 0.65 * Math.abs(c));
+    const h = (s >= 0 ? top(t) : bot(t)) * (1 + (cover - 1) * 0.4);
     // pike snout: flatter (boxier) toward the nose; belly a little flatter than the back
     const sq = s >= 0 ? e : e * 0.92;
-    return [0.5 - t, sgnPow(s, sq) * h, sgnPow(c, sq) * wid(t)];
+    return [0.5 - t, sgnPow(s, sq) * h, sgnPow(c, sq) * wid(t) * cover];
   };
   addGrid(
     b,
@@ -330,7 +363,9 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
         const u = c / C;
         const v = r / R;
         const s = u * 2 - 1;
-        const reach = cf.len * (1 - cf.fork + cf.fork * Math.pow(Math.abs(s), 0.7)) * (1 - 0.15 * (1 - Math.abs(s)) * cf.fork);
+        // an unforked tail is a rounded paddle, a forked one is longest at its two tips
+        const round = cf.fork < 0.05 ? Math.sqrt(1 - 0.72 * s * s) : 1;
+        const reach = round * cf.len * (1 - cf.fork + cf.fork * Math.pow(Math.abs(s), 1.15)) * (1 - 0.12 * step(0.86, 1, Math.abs(s)));
         const tipY = s * cf.span;
         return [xb - reach * v, s * hb * (1 - v) + tipY * v, 0];
       },
@@ -351,11 +386,12 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
           const cols = Math.max(3, Math.round(C / 2));
           const u = c / cols;
           const v = r / R;
-          // a fan: the base runs along the body, the leading rays reach back and down, the trailing ones back
-          const tt = t + len * 0.45 * u;
-          const reach = len * (1 - 0.45 * u) * (0.75 + 0.25 * Math.sin(Math.PI * Math.min(1, v * 1.2)));
-          const dn = down * (1.2 - 0.9 * u);
-          return [0.5 - tt - reach * v * 0.9, yAt(tt) - reach * v * dn, side * (wid(tt) * 0.95 + reach * v * out)];
+          // a fan from a short base: the leading ray points down and back, the trailing one nearly straight back
+          const tt = t + len * 0.22 * u;
+          const reach = len * 1.3 * (0.82 + 0.18 * Math.sin(Math.PI * (0.15 + 0.7 * u))) * (1 - 0.3 * u);
+          const ang = down * (1.75 - 1.6 * u);
+          const o = out * (1 - 0.35 * v);
+          return [0.5 - tt - Math.cos(ang) * reach * v, yAt(tt) - Math.sin(ang) * reach * v, side * (wid(tt) * 0.9 + reach * v * o)];
         },
         (r, c) => [c / Math.max(3, Math.round(C / 2)), r / R],
         1,
@@ -390,6 +426,39 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
         -1,
         true,
       );
+    }
+  }
+
+  // --- barbels: tapering tubes that leave the skin, droop and trail back ---
+  if (detail.whisker > 0) {
+    const rings = detail.whisker, sides = detail.whisker > 5 ? 6 : 3;
+    for (const w of a.barbels ?? []) {
+      const y0 = (w.yFrac >= 0 ? top(w.t) : bot(w.t)) * w.yFrac;
+      const z0 = w.side * wid(w.t) * Math.pow(Math.max(0, 1 - Math.abs(w.yFrac) ** a.squareness), 1 / a.squareness) * 0.96;
+      const n = Math.hypot(...w.dir);
+      for (const side of w.side > 0 ? [1, -1] : [1]) {
+        const at = (v: number): [number, number, number] => [
+          0.5 - w.t + (w.dir[0] / n) * w.len * v - 0.3 * w.len * v * v,
+          y0 + (w.dir[1] / n) * w.len * v - 0.18 * w.len * v * v,
+          side * (z0 + (w.dir[2] / n) * w.len * v),
+        ];
+        addGrid(
+          b,
+          rings,
+          sides,
+          (r, c) => {
+            const v = r / rings;
+            const p = at(v);
+            const ang = (c / sides) * Math.PI * 2;
+            const rad = w.r * (1 - 0.85 * v);
+            return [p[0], p[1] + Math.sin(ang) * rad, p[2] + Math.cos(ang) * rad];
+          },
+          (r) => [r / rings, 0],
+          3,
+          -1,
+          true,
+        );
+      }
     }
   }
 

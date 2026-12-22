@@ -1,5 +1,9 @@
 export type GfxStyle = "realistic" | "stylised";
-export type GfxQuality = "high" | "low";
+export type GfxQuality = "ultra" | "high" | "low";
+/** Best first: the automatic drop goes down one step at a time. */
+export const QUALITIES: readonly GfxQuality[] = ["ultra", "high", "low"];
+/** High and Ultra draw through the post chain. */
+export const usesPost = (q: GfxQuality): boolean => q !== "low";
 export interface GfxSettings {
   style: GfxStyle;
   quality: GfxQuality;
@@ -17,8 +21,8 @@ export function loadGfx(storage: Storage | null): GfxSettings {
     if (!raw) return { ...DEFAULT_GFX };
     const o = JSON.parse(raw) as Partial<GfxSettings> | null;
     if (!o || typeof o !== "object") return { ...DEFAULT_GFX };
-    if ((o.style !== "realistic" && o.style !== "stylised") || (o.quality !== "high" && o.quality !== "low")) return { ...DEFAULT_GFX };
-    return { style: o.style, quality: o.quality, qualityChosen: o.qualityChosen === true };
+    if ((o.style !== "realistic" && o.style !== "stylised") || !QUALITIES.includes(o.quality as GfxQuality)) return { ...DEFAULT_GFX };
+    return { style: o.style, quality: o.quality as GfxQuality, qualityChosen: o.qualityChosen === true };
   } catch {
     return { ...DEFAULT_GFX };
   }
@@ -34,14 +38,14 @@ export function saveGfx(storage: Storage | null, s: GfxSettings): boolean {
   }
 }
 
-/** Drop to low when the user has not picked a quality and the measured fps is poor. */
+/** One step down (Ultra, High, Low) when the user has not picked a quality and the measured fps is poor. */
 export function autoQuality(s: GfxSettings, avgFps: number): GfxSettings {
-  return !s.qualityChosen && avgFps < 40 ? { ...s, quality: "low" } : s;
+  return !s.qualityChosen && avgFps < 40 ? { ...s, quality: s.quality === "ultra" ? "high" : "low" } : s;
 }
 
-/** Starting settings: touch devices begin on low unless the user already chose a quality. */
+/** Starting settings unless the user already chose a quality: touch devices begin on low, the rest on ultra. */
 export function initialGfx(stored: GfxSettings, coarsePointer: boolean): GfxSettings {
-  return coarsePointer && !stored.qualityChosen ? { ...stored, quality: "low" } : stored;
+  return stored.qualityChosen ? stored : { ...stored, quality: coarsePointer ? "low" : "ultra" };
 }
 
 /**
@@ -49,7 +53,7 @@ export function initialGfx(stored: GfxSettings, coarsePointer: boolean): GfxSett
  * into the post chain's target and Low straight to the canvas, which three.js compiles as different programs.
  */
 export function warmTargets(s: GfxSettings): { post: boolean; screen: boolean } {
-  const high = s.quality === "high";
+  const high = usesPost(s.quality);
   return { post: high, screen: !high };
 }
 

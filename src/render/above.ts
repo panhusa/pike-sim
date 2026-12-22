@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { RenderCtx } from "./ctx";
+import { noiseGlsl } from "./shaders/noise.glsl";
 
 const SKY_R = 380;
 const LAND_OUT = 300;
@@ -11,7 +12,7 @@ export const landOut = (half: number): number => Math.max(LAND_OUT, half + 150);
  * shore land matching the lake bank, a ring of pines and birches. Splashes (rings and droplets) show
  * wherever a fish breaks the surface, seen from above or below.
  */
-export function buildAbove(ctx: RenderCtx): { update(timeS: number, dt: number, cameraY: number): void; dispose(): void } {
+export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; update(timeS: number, dt: number, cameraY: number): void; dispose(): void } {
   const w = ctx.sim.world;
   const half = w.size / 2;
   const own: Array<{ dispose(): void }> = [];
@@ -23,18 +24,27 @@ export function buildAbove(ctx: RenderCtx): { update(timeS: number, dt: number, 
   const skyGeo = keep(new THREE.SphereGeometry(SKY_R, 32, 16));
   const skyMat = keep(
     new THREE.ShaderMaterial({
-      uniforms: { uAirZenith: ctx.water.uAirZenith, uAirHorizon: ctx.water.uAirHorizon, uSunDir: ctx.water.uSunDir, uWaterLight: ctx.water.uWaterLight },
+      uniforms: { uAirZenith: ctx.water.uAirZenith, uAirHorizon: ctx.water.uAirHorizon, uSunDir: ctx.water.uSunDir, uWaterLight: ctx.water.uWaterLight, uSunColor: ctx.water.uSunColor, uTime: ctx.uTime },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
         void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 uAirZenith; uniform vec3 uAirHorizon; uniform vec3 uSunDir; uniform float uWaterLight;
+        uniform vec3 uAirZenith; uniform vec3 uAirHorizon; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uWaterLight; uniform float uTime;
+        ${noiseGlsl}
         varying vec3 vDir;
         void main() {
           vec3 d = normalize(vDir);
           vec3 c = mix(uAirHorizon, uAirZenith, pow(clamp(d.y, 0.0, 1.0), 0.55));
           float s = max(dot(d, uSunDir), 0.0);
-          c += vec3(1.0, 0.92, 0.75) * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.25) * uWaterLight;
+          // fair-weather clouds on a flat layer, lit on the sun side, thinning toward the horizon
+          if (d.y > 0.02) {
+            vec2 q = d.xz / (d.y + 0.12) * 1.3 + uTime * 0.004;
+            float dens = smoothstep(0.5, 0.78, nzFbm(q));
+            float lit = clamp(0.75 + (dens - smoothstep(0.5, 0.78, nzFbm(q + uSunDir.xz * 0.12))) * 0.9, 0.35, 1.2);
+            vec3 cloud = mix(uAirHorizon * 0.75, uSunColor * 1.15, lit * clamp(uWaterLight * 1.2, 0.0, 1.0));
+            c = mix(c, cloud, dens * 0.85 * smoothstep(0.02, 0.22, d.y));
+          }
+          c += uSunColor * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.25) * uWaterLight;
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -55,7 +65,7 @@ export function buildAbove(ctx: RenderCtx): { update(timeS: number, dt: number, 
   landGeo.rotateX(-Math.PI / 2);
   const lp = landGeo.attributes.position!;
   const lc = new Float32Array(lp.count * 3);
-  const grass = new THREE.Color(0x4d6b2f);
+  const grass = new THREE.Color(0x56683a);
   const dry = new THREE.Color(0x7a7a45);
   const mud = new THREE.Color(0x4f5b34);
   const c = new THREE.Color();
@@ -82,13 +92,20 @@ export function buildAbove(ctx: RenderCtx): { update(timeS: number, dt: number, 
   const birchTrunkMat = keep(new THREE.MeshStandardMaterial({ color: 0xe6e2d6, roughness: 0.8 }));
   const coneGeo = keep(new THREE.ConeGeometry(1, 1, 8));
   coneGeo.translate(0, 0.5, 0);
-  const needleMat = keep(new THREE.MeshStandardMaterial({ color: 0x23402a, roughness: 0.9, flatShading: true }));
+  const needleMat = keep(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }));
   const crownGeo = keep(new THREE.IcosahedronGeometry(1, 1));
-  const leafMat = keep(new THREE.MeshStandardMaterial({ color: 0x6f8f3a, roughness: 0.85, flatShading: true }));
+  const leafMat = keep(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true }));
   const pineTrunks = new THREE.InstancedMesh(trunkGeo, pineTrunkMat, pineN);
   const pineCones = new THREE.InstancedMesh(coneGeo, needleMat, pineN * 3);
   const birchTrunks = new THREE.InstancedMesh(trunkGeo, birchTrunkMat, birchN);
   const birchCrowns = new THREE.InstancedMesh(crownGeo, leafMat, birchN);
+  // every tree its own green
+  const tone = ctx.rng(4243);
+  for (let i = 0; i < pineN; i++) {
+    c.setHSL(0.36 + tone() * 0.06, 0.22 + tone() * 0.12, 0.15 + tone() * 0.09);
+    for (let k = 0; k < 3; k++) pineCones.setColorAt(i * 3 + k, c);
+  }
+  for (let i = 0; i < birchN; i++) birchCrowns.setColorAt(i, c.setHSL(0.2 + tone() * 0.07, 0.3 + tone() * 0.15, 0.27 + tone() * 0.12));
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
@@ -176,6 +193,7 @@ export function buildAbove(ctx: RenderCtx): { update(timeS: number, dt: number, 
   const prevY = new Map<number, number>();
 
   return {
+    owns: (o) => o.parent === air || o.parent === splashGroup,
     update(timeS, dt, cameraY) {
       air.visible = cameraY > 0;
       sky.position.copy(ctx.camera.position);

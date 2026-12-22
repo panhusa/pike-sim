@@ -140,7 +140,7 @@ export function buildExtras(ctx: RenderCtx): { update(timeS: number): void; disp
   group.add(line);
 
   // ---- heron: a shadow on the surface, two grey legs and a neck/beak above it, a splash ring after the stab ----
-  const low = ctx.gfx.quality !== "high";
+  const low = ctx.gfx.quality === "low";
   const heron = new THREE.Group();
   const shadowGeo = own(new THREE.CircleGeometry(1, low ? 12 : 20));
   shadowGeo.rotateX(-Math.PI / 2);

@@ -20,8 +20,12 @@ export class TyrantCaller {
   private seenLeft = new Set<number>();
   private returns = new Map<number, number>();
 
-  /** Call once per frame; returns the id of a tyrant started now, else null. */
-  tick(sim: Simulation): number | null {
+  /**
+   * Call every frame, paused or not (a paused host's shared lake keeps running for its guests).
+   * `holdId`: a pike that must not get a tyrant right now (the paused or resting host); it keeps its place
+   * in the queue. Returns the id of a tyrant started now, else null.
+   */
+  tick(sim: Simulation, holdId: number | null = null): number | null {
     for (const k of sim.pikes) {
       if (!k.alive || !sim.isHuman(k)) continue;
       const idx = stageOf(k.lengthCm).index;
@@ -43,8 +47,13 @@ export class TyrantCaller {
     }
     // one threat at a time: wait out a hunt too
     if (sim.tyrant || sim.hunter) return null;
-    while (this.queue.length) {
-      const id = this.queue.shift()!;
+    for (let i = 0; i < this.queue.length; ) {
+      const id = this.queue[i]!;
+      if (id === holdId) {
+        i++;
+        continue;
+      }
+      this.queue.splice(i, 1);
       const started = sim.startTyrant(id); // null when that pike is gone or dead
       if (started !== null) return started;
     }

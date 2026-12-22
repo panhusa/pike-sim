@@ -3,7 +3,7 @@
  * events and per-frame state. main.ts calls enter / event / frame / death.
  */
 import { Challenges } from "../game/challenges";
-import { TRIALS } from "../game/trials";
+import { AMBUSH_WINDOW_S, TRIALS } from "../game/trials";
 import { TyrantCaller } from "../game/tyrantCall";
 import { DANGER, DangerClock } from "../game/danger";
 import { COMBO_MAX, Score, stageOf, STAGES } from "../game/score";
@@ -28,8 +28,6 @@ interface Projector {
   baseFov: number;
 }
 
-/** a catch within this long after hiding still in cover counts as an ambush */
-const AMBUSH_WINDOW_S = 2.5;
 
 export class GameSession {
   readonly audio = new GameAudio();
@@ -237,7 +235,7 @@ export class GameSession {
             this.juice.showBanner("You drove off the Old Tyrant!", "This water is yours now", "good", 3500);
           }
           this.juice.flash("rgba(127,232,180,.45)");
-        } else if (e.outcome === "left") this.juice.showBanner("The Old Tyrant swam away", "It will be back", "", 3000);
+        } else if (e.outcome === "left" && pl.alive) this.juice.showBanner("The Old Tyrant swam away", "It will be back", "", 3000);
         return;
       }
       case "leap":
@@ -317,7 +315,8 @@ export class GameSession {
   frame(dt: number, sim: Simulation, pl: PikeState, view: Projector, playing: boolean): void {
     let danger01 = 0;
     let speed01 = 0;
-    if (this.authority && playing) this.tyrants.tick(sim);
+    // every frame: a tyrant that left while the host was paused must still come back for its guest
+    if (this.authority) this.tyrants.tick(sim, playing && pl.alive ? null : pl.id);
     if (playing && pl.alive) {
       this.playT += dt;
       // no hunter while the tyrant fight is on, or a heron or an otter is after someone

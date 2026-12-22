@@ -1,22 +1,20 @@
 import * as THREE from "three";
 import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { RenderCtx } from "./ctx";
 import { GridCull, InstanceCull, type CullView } from "./cull";
-import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars } from "./shaders/lakebed.glsl";
+import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars, rockColor, rockFragmentPars } from "./shaders/lakebed.glsl";
 import { applyCaustics, applyWater } from "./water";
 
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
-/** Deterministic hash of a position, so duplicated vertices of a non-indexed mesh get the same jitter. */
-function hash3(x: number, y: number, z: number): number {
-  const s = Math.sin(Math.round(x * 997) * 12.9898 + Math.round(y * 997) * 78.233 + Math.round(z * 997) * 37.719) * 43758.5453;
-  return s - Math.floor(s);
-}
-
-/** Lumpy low-poly rock: an icosahedron with hash-jittered radius, flattened at the base. */
+/** Water-worn rock: a sphere with a few broad lumps, flattened at the base, smooth-shaded (the grain is in the shader). */
 function stoneGeometry(variant: number): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(1, variant === 0 ? 0 : 1);
+  const raw = new THREE.IcosahedronGeometry(1, 2);
+  raw.deleteAttribute("normal");
+  raw.deleteAttribute("uv");
+  const g = mergeVertices(raw, 1e-4);
+  raw.dispose();
   const p = g.attributes.position!;
   const squash = [0.7, 0.55, 0.85][variant]!;
   const jitter = [0.32, 0.25, 0.4][variant]!;
@@ -24,7 +22,8 @@ function stoneGeometry(variant: number): THREE.BufferGeometry {
     const x = p.getX(i);
     const y = p.getY(i);
     const z = p.getZ(i);
-    const k = 1 + (hash3(x + variant, y, z) - 0.5) * 2 * jitter;
+    const v = variant * 2.1;
+    const k = 1 + jitter * (0.6 * Math.sin(x * 2.3 + v) * Math.cos(z * 2.1 - v) + 0.35 * Math.sin(y * 4.1 + x * 3.2 + v) + 0.18 * Math.sin(z * 6.3 + y * 5.2 + v));
     p.setXYZ(i, x * k, Math.max(y * k * squash, -0.35), z * k);
   }
   g.computeVertexNormals();
@@ -100,6 +99,25 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
     applyWater(m, ctx);
     mats.push(m);
   };
+  /** Mottling, relief and an algae coat for stones and logs (before finish). */
+  const rough = (m: THREE.Material): void => {
+    m.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>${lakebedVertexPars}`).replace(
+        "#include <project_vertex>",
+        `#include <project_vertex>
+        vec4 rockWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+        rockWp = instanceMatrix * rockWp;
+        #endif
+        vBedWorld = (modelMatrix * rockWp).xyz;`,
+      );
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>${rockFragmentPars}`)
+        .replace("#include <color_fragment>", `#include <color_fragment>${rockColor}`)
+        .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
+    };
+    m.customProgramCacheKey = () => "rock1";
+  };
   const add = (o: THREE.Object3D): void => {
     ctx.scene.add(o);
     added.push(o);
@@ -112,9 +130,9 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   geos.push(g);
   const pos = g.attributes.position!;
   const col = new Float32Array(pos.count * 3);
-  const sand = new THREE.Color(0xa89e74);
-  const silt = new THREE.Color(0x6a6249);
-  const mud = new THREE.Color(0x35342a);
+  const sand = new THREE.Color(0xc2b183);
+  const silt = new THREE.Color(0x857a58);
+  const mud = new THREE.Color(0x4d4939);
   const bank = new THREE.Color(0x4f5b34);
   const c = new THREE.Color();
   const jr = ctx.rng(31);
@@ -146,6 +164,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
       .replace("#include <color_fragment>", `#include <color_fragment>${lakebedColor}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
   };
+  bedMat.customProgramCacheKey = () => "bed2";
   finish(bedMat);
   const bed = new THREE.Mesh(g, bedMat);
   bed.name = "lakebed";
@@ -156,6 +175,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   const stoneCount = Math.round((low ? 300 : 600) * Math.min(3, w.areaMul));
   const sr = ctx.rng(4242);
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+  rough(stoneMat);
   finish(stoneMat);
   const tmp = new THREE.Object3D();
   const tint = new THREE.Color();
@@ -194,6 +214,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
 
   // Sunken logs.
   const logMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  rough(logMat);
   finish(logMat);
   const lr = ctx.rng(5353);
   for (const l of w.logs) {
@@ -212,7 +233,18 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
 
   // Leaf litter: flat leaf-shaped decals scattered around the reed patches.
   const perReed = low ? 6 : 12;
-  const litterGeo = new THREE.CircleGeometry(0.07, 6);
+  const litterGeo = new THREE.CircleGeometry(0.07, 14);
+  {
+    // a birch leaf: pointed tip, round base, slightly cupped
+    const p = litterGeo.attributes.position!;
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i) / 0.07;
+      const taper = Math.max(0, 1 - 0.55 * Math.max(0, y) - 0.45 * Math.max(0, y) ** 4);
+      const x = p.getX(i) * taper;
+      p.setXYZ(i, x, p.getY(i) * (y > 0 ? 1.25 : 0.85), Math.abs(x) * 0.35);
+    }
+    litterGeo.computeVertexNormals();
+  }
   geos.push(litterGeo);
   const litterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, side: THREE.DoubleSide });
   finish(litterMat);

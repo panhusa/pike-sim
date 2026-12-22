@@ -111,7 +111,7 @@ describe("coarse simulation", () => {
     const report = coarseAdvance(sim, 5 * DAY, { player: "resting", onThreat: "count" });
     expect(report.threatCount).toBe(0);
     expect(report.threatRivalId).toBeNull();
-  });
+  }, 30000); // five coarse days: about 4 s alone, more on a loaded host (a correctness test, not a speed one)
 
   it("speed", () => {
     const sim = new Simulation({ seed: 4, settings: { ...natural, rivalCount: 10 } });

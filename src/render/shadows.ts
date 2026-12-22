@@ -2,7 +2,11 @@ import * as THREE from "three";
 import type { Vec3 } from "../sim/math";
 import type { World } from "../sim/world";
 import type { RenderCtx } from "./ctx";
+import type { GfxSettings } from "./gfxSettings";
 import type { CullView } from "./cull";
+
+/** The sun casts a real shadow map (High and Ultra, realistic); the decals below are then not drawn. */
+export const sunShadows = (g: Pick<GfxSettings, "quality" | "style">): boolean => g.quality !== "low" && g.style === "realistic";
 
 /** One soft shadow on the lakebed: an ellipse centred on (x, z), `len` along `yaw`, `wid` across. */
 export interface ShadowSpot {
@@ -119,11 +123,11 @@ export interface Shadows {
 
 /**
  * Soft shadows on the lakebed under every fish, the sunken logs, reed and weed patches and the angler's boat: instanced flat quads
- * with a radial falloff, darkening the bed (fading out with the water's absorption; crisp-edged in the stylised look). High quality only;
- * Low builds nothing. The sun is treated as straight overhead, so a shadow sits directly below its caster.
+ * with a radial falloff, darkening the bed (fading out with the water's absorption; crisp-edged in the stylised look). For the stylised look: the
+ * realistic look has a real sun shadow map instead (scene.ts) and Low builds nothing. The sun is treated as straight overhead, so a shadow sits directly below its caster.
  */
 export function buildShadows(ctx: RenderCtx): Shadows {
-  if (ctx.gfx.quality !== "high") return { update() {}, setEnabled() {}, dispose() {} };
+  if (ctx.gfx.quality === "low" || sunShadows(ctx.gfx)) return { update() {}, setEnabled() {}, dispose() {} };
   const world = ctx.sim.world;
   const geo = new THREE.PlaneGeometry(1, 1);
   geo.rotateX(-Math.PI / 2); // flat, long axis along +x like a fish body

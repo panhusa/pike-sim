@@ -7,6 +7,8 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import type { RenderCtx } from "./ctx";
 import type { GfxQuality } from "./gfxSettings";
 import { gradeFragment, gradeVertex } from "./shaders/grade.glsl";
+import { volumeFragment } from "./shaders/volume.glsl";
+import { noiseTexture } from "./water";
 
 export interface PostChain {
   /** the target the scene is drawn into (shaders are compiled against it ahead of play) */
@@ -17,27 +19,80 @@ export interface PostChain {
   dispose(): void;
 }
 
-/** Device pixel ratio for a quality: high caps at 2, low at 1 (a sub-1 display is never upscaled). */
+/** Device pixel ratio for a quality: high and ultra cap at 2, low at 1 (a sub-1 display is never upscaled). */
 export function pixelRatioFor(q: GfxQuality, devicePixelRatio: number): number {
-  return Math.min(devicePixelRatio, q === "high" ? 2 : 1);
+  return Math.min(devicePixelRatio, q === "low" ? 1 : 2);
 }
 
 /** Per-style grade values for the colour pass. */
 export function gradeFor(style: RenderCtx["gfx"]["style"]): { saturation: number; contrast: number; vignette: number } {
-  return style === "stylised" ? { saturation: 1.3, contrast: 1.08, vignette: 0.25 } : { saturation: 1.0, contrast: 1.0, vignette: 0.35 };
+  return style === "stylised" ? { saturation: 1.3, contrast: 1.08, vignette: 0.25 } : { saturation: 1.02, contrast: 1.08, vignette: 0.4 };
+}
+
+/** Filmic tone curve for the realistic look; the stylised look keeps its flat colours. */
+export function toneFor(style: RenderCtx["gfx"]["style"]): { mapping: THREE.ToneMapping; exposure: number } {
+  return style === "stylised" ? { mapping: THREE.NoToneMapping, exposure: 1 } : { mapping: THREE.ACESFilmicToneMapping, exposure: 1.2 };
+}
+
+/** Realistic look: a pass over the scene's colour and depth for sunbeams, and on Ultra contact shade (see volume.glsl). */
+class VolumePass extends ShaderPass {
+  private readonly noise: THREE.Texture;
+  constructor(private readonly ctx: RenderCtx) {
+    const noise = noiseTexture(ctx.rng(4343));
+    const w = ctx.water;
+    super(
+      new THREE.ShaderMaterial({
+        uniforms: {
+          tDiffuse: { value: null },
+          tDepth: { value: null },
+          uNoise: { value: noise },
+          uInvProj: { value: ctx.camera.projectionMatrixInverse },
+          uCamWorld: { value: ctx.camera.matrixWorld },
+          uCam: { value: ctx.camera.position },
+          uFocal: { value: 1 },
+          uAspect: { value: 1 },
+          uTime: ctx.uTime,
+          uWaterSun: w.uWaterSun,
+          uSunColor: w.uSunColor,
+          uWaterShallow: w.uWaterShallow,
+          uWaterDensity: w.uWaterDensity,
+          uBeams: { value: 0.17 },
+          uContact: { value: ctx.gfx.quality === "ultra" ? 0.9 : 0 },
+        },
+        defines: { BEAM_STEPS: ctx.gfx.quality === "ultra" ? 18 : 9 },
+        vertexShader: gradeVertex,
+        fragmentShader: volumeFragment,
+      }),
+    );
+    this.noise = noise;
+  }
+  override render(r: THREE.WebGLRenderer, write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget, dt: number, mask: boolean): void {
+    this.uniforms.tDepth!.value = read.depthTexture;
+    this.uniforms.uFocal!.value = this.ctx.camera.projectionMatrix.elements[5];
+    this.uniforms.uAspect!.value = this.ctx.camera.aspect;
+    super.render(r, write, read, dt, mask);
+  }
+  override dispose(): void {
+    this.noise.dispose();
+    this.material.dispose();
+    super.dispose();
+  }
 }
 
 /**
- * High: RenderPass (4x MSAA half-float target) → UnrealBloom → grade (warp, vignette) → OutputPass (sRGB).
+ * High and Ultra: RenderPass (4x MSAA half-float target) → VolumePass → UnrealBloom → grade (warp, vignette) → OutputPass (sRGB).
  * Low: none (see PikeScene) — phones are fill-rate bound and a full-screen chain costs more than it gives.
  */
 export function buildPost(ctx: RenderCtx): PostChain {
   const r = ctx.renderer;
   const size = r.getSize(new THREE.Vector2());
   const target = new THREE.WebGLRenderTarget(size.x * r.getPixelRatio(), size.y * r.getPixelRatio(), { type: THREE.HalfFloatType, samples: 4 });
+  const deep = ctx.gfx.style === "realistic";
+  if (deep) target.depthTexture = new THREE.DepthTexture(target.width, target.height, THREE.UnsignedIntType);
   const composer = new EffectComposer(r, target);
+  const volume = deep ? new VolumePass(ctx) : null;
   const renderPass = new RenderPass(ctx.scene, ctx.camera);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.35, 0.4, 0.82);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.4, 0.55, 0.85);
   const g = gradeFor(ctx.gfx.style);
   const grade = new ShaderPass({
     uniforms: {
@@ -47,12 +102,15 @@ export function buildPost(ctx: RenderCtx): PostChain {
       uVignette: { value: g.vignette },
       uSaturation: { value: g.saturation },
       uContrast: { value: g.contrast },
+      uFringe: { value: ctx.gfx.style === "stylised" ? 0 : 0.012 },
     },
     vertexShader: gradeVertex,
     fragmentShader: gradeFragment,
   });
+  grade.uniforms.uTime = ctx.uTime; // ShaderPass copies its uniforms: share the clock again, or the shimmer stands still
   const output = new OutputPass();
   composer.addPass(renderPass);
+  if (volume) composer.addPass(volume);
   if (ctx.gfx.style !== "stylised") composer.addPass(bloom); // stylised has no bloom (flat look)
   composer.addPass(grade);
   composer.addPass(output);
@@ -67,6 +125,7 @@ export function buildPost(ctx: RenderCtx): PostChain {
       composer.setSize(w, h);
     },
     dispose() {
+      volume?.dispose();
       bloom.dispose();
       grade.dispose();
       output.dispose();

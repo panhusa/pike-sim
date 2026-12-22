@@ -3,8 +3,9 @@ import { Simulation } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
 import { defaultParams } from "../src/sim/params";
 import { weightG } from "../src/sim/biology";
-import { EGG_LENGTH_CM, NURSERY_END_CM, ARCADE_GAIN, arcadeGain, gameGrow, nurseryGrow, placeInWeedBed, startLengthCm, yolkFrac } from "../src/sim/nursery";
+import { EGG_LENGTH_CM, NURSERY_END_CM, ARCADE_GAIN, GAME_MAX_CM, arcadeGain, legendTaper, gameGrow, nurseryGrow, placeInWeedBed, startLengthCm, yolkFrac } from "../src/sim/nursery";
 import { Challenges } from "../src/game/challenges";
+import type { PikeState } from "../src/sim/pike";
 
 const eggSettings = (growthMul = 1) => ({ ...presetSettings("gentle", "permadeath", defaultParams), chill: true, big: true, startEgg: true, growthMul });
 
@@ -89,6 +90,18 @@ describe("egg start and nursery growth", () => {
     expect(arcadeGain(30, 12)).toBeCloseTo(ARCADE_GAIN, 6);
     expect(arcadeGain(100, 40)).toBeCloseTo(ARCADE_GAIN / 2, 6);
     expect(arcadeGain(30, 12, 3)).toBeCloseTo(ARCADE_GAIN * 3, 6);
+  });
+
+  it("arcadeGain: a Legend (100 cm) slows down and stops at GAME_MAX_CM", () => {
+    expect(legendTaper(99)).toBe(1);
+    expect(legendTaper(120)).toBeCloseTo(0.5, 9);
+    expect(legendTaper(GAME_MAX_CM)).toBe(0);
+    expect(arcadeGain(GAME_MAX_CM, 50, 8)).toBe(0);
+    // many big catches never pass the cap
+    const pk = { lengthCm: 130, weight: 0, stomachG: 0, energyBalanceJ: 0 } as unknown as PikeState;
+    for (let i = 0; i < 5000; i++) gameGrow(pk, 60, 8, defaultParams);
+    expect(pk.lengthCm).toBeLessThan(GAME_MAX_CM);
+    expect(pk.lengthCm).toBeGreaterThan(139);
   });
 
   it("gameGrow: nursery behaviour under 22 cm, multiplicative length gain above, stomach untouched", () => {

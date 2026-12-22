@@ -7,7 +7,11 @@ from playwright.sync_api import sync_playwright
 URL = os.environ.get("PIKE_URL", "http://localhost:5199/")
 SHOTS = os.environ.get("PIKE_SHOTS", "/tmp/pike-shots/")
 os.makedirs(SHOTS, exist_ok=True)
-ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
+# PIKE_GPU=<render node, e.g. /dev/dri/renderD128>: draw on a real GPU (minutes faster on a slow machine); CI has none
+GPU = os.environ.get("PIKE_GPU")
+ARGS = ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu", "--render-node-override=" + GPU] if GPU else ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
+# Desktop starts on Ultra, which software GL draws at seconds per frame: start on Low. Section 3 sets the quality it needs itself.
+LIGHT_GFX = """if (!localStorage.getItem('pike.gfx.v1')) localStorage.setItem('pike.gfx.v1', JSON.stringify({style: 'realistic', quality: 'low', qualityChosen: true}))"""
 fails = []
 
 
@@ -32,8 +36,9 @@ def start_new_life(page):
 
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(args=ARGS)
+    browser = pw.chromium.launch(args=ARGS, channel="chromium" if GPU else None)
     ctx = browser.new_context(viewport={"width": 800, "height": 450})  # High (bloom, MSAA) is too slow in SwiftShader at 720p
+    ctx.add_init_script(LIGHT_GFX)
     page = ctx.new_page()
     page.set_default_timeout(180000)  # SwiftShader frames take 0.1-2 s on a loaded host; screenshots wait for a frame
     errors = []
@@ -43,11 +48,22 @@ with sync_playwright() as pw:
     # 1. new life
     page.goto(URL)
     page.wait_for_selector("#overlay button", timeout=60000)
+    page.wait_for_selector(".start.lit", timeout=120000)
     shot(page, SHOTS + "pike-start.png")
+    # the picker: arrow keys page through the animals, and the choice is what you play
+    page.keyboard.press("ArrowRight")
+    picked = page.inner_text(".card[aria-checked=true]")
+    check("0 arrow key picks the next animal", picked.strip() == "Perch" and page.inner_text(".title") == "Perch", picked)
+    page.get_by_role("radio", name="Pike", exact=True).click()
+    page.get_by_role("button", name="Friends").click()
+    check("0b the Friends sheet opens", page.get_by_role("button", name="Host").is_visible())
+    page.keyboard.press("Escape")
+    check("0c Escape closes it", page.locator(".sheet:visible").count() == 0)
     start_new_life(page)
     page.wait_for_timeout(2000)
     shot(page, SHOTS + "pike-playing.png")
     check("1 new life starts, no console errors", not errors, "; ".join(errors[:3]))
+    check("1a the start screen and its 3D scene are gone", page.evaluate("document.querySelectorAll('.start').length") == 0)
 
     check("1b #marks exists", page.query_selector("#marks") is not None)
     try:
@@ -66,15 +82,16 @@ with sync_playwright() as pw:
     ov = page.inner_text("#overlay")
     check("2a pause screen visible", "Paused" in ov and page.is_visible("#overlay"))
     shot(page, SHOTS + "pike-paused.png")
-    saved = page.evaluate("localStorage.getItem('pike.save.v2.lake.1')")
-    check("2b save exists", bool(saved))
+    saved = page.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('pike.save.v2.'))")  # slot saves: pike.save.v2.<map>.<n>
+    check("2b save exists", bool(saved), ", ".join(saved))
 
     # 3. reload, continue
     before = page.evaluate("({d: __pike.sim.env.dayOfYear, l: __pike.sim.player().lengthCm})")
     page.reload()
     page.wait_for_selector("#overlay button", timeout=60000)
     txt = page.inner_text("#overlay")
-    check("3a continue offered for the saved life", "Continue" in txt and "Lake 1: Larva" in txt, txt[:400].replace("\n", " "))
+    # the line under Continue reads "Lake 1: <species>, <length> cm, <age> days old, <mode>"
+    check("3a continue offered for the saved slot", page.get_by_role("button", name="Continue").count() > 0 and "Lake 1: " in txt, txt[:120].replace("\n", " "))
     shot(page, SHOTS + "pike-continue.png")
     page.get_by_role("button", name="Continue").click()
     page.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
@@ -245,22 +262,27 @@ with sync_playwright() as pw:
     page.wait_for_timeout(1500)
     page.evaluate("(() => { const p = __pike.sim.player(); p.stillTime = Math.max(p.stillTime, 5); })()")
     day0 = page.evaluate("__pike.sim.env.dayOfYear")
-    t0 = page.evaluate("__pike.sim.time")
+    t0 = page.evaluate("__pike.sim.env.dayOfYear + __pike.sim.env.dayFraction")
+    # keep the text as it appears: on a fast machine hunger ends the rest (and clears it) in well under a second
+    page.evaluate("""() => { window.__rest = ''; const el = document.getElementById('rest');
+      new MutationObserver(() => { if (el.innerText.includes('Resting')) window.__rest = el.innerText; }).observe(el, {childList: true, characterData: true, subtree: true}); }""")
     page.keyboard.down("KeyR")
     page.wait_for_timeout(1500)
-    rest_txt = page.inner_text("#rest")
+    rest_txt = page.evaluate("window.__rest")
     shot(page, SHOTS + "pike-resting.png")
-    # each rest frame is 1200 bio-s; resting stops by itself (hunger, threat), so wait for a clear jump in sim time (normal play adds ~0.06 s per wall-second here)
+    # SwiftShader frames are slow and each rest frame is 1200 bio-s (1/72 day): hold until the clock moved (max 90 s at 320x180 Low)
     try:
-        page.wait_for_function("(t) => __pike.sim.time > t + 60", arg=t0, timeout=60000)
+        page.wait_for_function("(t) => __pike.sim.env.dayOfYear + __pike.sim.env.dayFraction - t > 0.1", arg=t0, timeout=90000)
     except Exception:
         pass
     page.keyboard.up("KeyR")
     day1 = page.evaluate("__pike.sim.env.dayOfYear")
+    t1 = page.evaluate("__pike.sim.env.dayOfYear + __pike.sim.env.dayFraction")
     page.set_viewport_size({"width": 1280, "height": 720})
     page.evaluate("__pike.view.setGfx({...__pike.view.gfx, quality: 'high'})")
-    t1 = page.evaluate("__pike.sim.time")
-    check("4 rest fast-forwards time", t1 > t0 + 60 and "Resting" in rest_txt, f"cover={info['cover']:.2f} day {day0}->{day1} sim time {t0:.0f}->{t1:.0f} text='{rest_txt}'")
+    # a newborn fry with an empty stomach is woken by hunger in the evening ("Hunger wakes you"), often before
+    # midnight, so the check asks for the clock to move a few hours, not for the calendar day to change
+    check("4 rest advances the clock", t1 - t0 > 0.1 and "Resting" in rest_txt, f"cover={info['cover']:.2f} day {t0:.3f}->{t1:.3f} text='{rest_txt}'")
 
     # 5. death
     page.evaluate("""() => { const p = __pike.sim.player(); p.health = 0; p.weight = 1; p.alive = false; p.deathCause = 'starvation'; }""")
@@ -282,7 +304,7 @@ with sync_playwright() as pw:
     mp.on("pageerror", lambda e: merrors.append(str(e)))
     mp.goto(URL)
     mp.wait_for_selector("#overlay button", timeout=60000)
-    sw = mp.evaluate("document.documentElement.scrollWidth")
+    sw = mp.evaluate("Math.max(document.documentElement.scrollWidth, document.querySelector('.start').scrollWidth)")
     shot(mp, SHOTS + "pike-mobile.png")
     check("6 mobile no horizontal scroll", sw <= 390, f"scrollWidth={sw}")
     mp.get_by_role("button", name="Start a new life").click(timeout=120000)

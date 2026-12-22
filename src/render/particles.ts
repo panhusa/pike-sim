@@ -47,7 +47,7 @@ export function burstsFromEvents(events: SimEvent[], fromIndex: number, sim: Sim
 }
 
 export function particleCounts(q: GfxQuality): { snow: number; glints: number } {
-  return q === "high" ? { snow: 1800, glints: 250 } : { snow: 900, glints: 120 };
+  return q !== "low" ? { snow: 1800, glints: 250 } : { snow: 900, glints: 120 };
 }
 
 const SNOW_BOX = 30;

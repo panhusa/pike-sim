@@ -9,18 +9,22 @@ import { buildAbove, landOut } from "./above";
 import { buildExtras } from "./extras";
 import { buildFish } from "./fish";
 import { HatchBurst } from "./hatch";
-import { DEFAULT_GFX, warmMayContinue, warmTargets, type GfxSettings } from "./gfxSettings";
+import { DEFAULT_GFX, warmMayContinue, warmTargets, usesPost, type GfxSettings } from "./gfxSettings";
 import { buildParticles } from "./particles";
 import { buildPlants } from "./plants";
 import { buildTerrain } from "./terrain";
-import { fogCullRadius } from "./cull";
+import { cullView } from "./cull";
 import { setOutlinesVisible } from "./outline";
-import { buildPost, pixelRatioFor, type PostChain } from "./post";
+import { buildPost, pixelRatioFor, toneFor, type PostChain } from "./post";
 import { plantFadeScale } from "./shaders/plantFade.glsl";
-import { buildShadows } from "./shadows";
+import { buildShadows, sunShadows } from "./shadows";
 import { buildShafts, buildWater, createWaterUniforms } from "./water";
 
 type Part = { dispose(): void };
+
+/** The sun's shadow map: texels a side, and half the width (m) of the square of water it covers. */
+const shadowTexels = (g: GfxSettings): number => (g.quality === "ultra" ? 2048 : 1024);
+const SHADOW_HALF_M = 13;
 
 /** Orchestrator: owns the renderer, lights and camera, and delegates the world to the build* modules. */
 export class PikeScene {
@@ -32,8 +36,11 @@ export class PikeScene {
   baseFov = 65;
   private ctx: RenderCtx;
   readonly rig: CameraRig;
-  private sunlight = new THREE.DirectionalLight(0xcfe8ff, 1.5);
-  private ambient = new THREE.HemisphereLight(0x8fc4c9, 0x1a2a1d, 0.9);
+  private sunlight = new THREE.DirectionalLight(0xffffff, 1.5);
+  private ambient = new THREE.HemisphereLight(0xa5d6cf, 0x33402a, 0.9);
+  private sunDir = new THREE.Vector3();
+  private sunSide = new THREE.Vector3();
+  private sunUp = new THREE.Vector3();
   private fish: ReturnType<typeof buildFish>;
   private particles: ReturnType<typeof buildParticles>;
   private extras: ReturnType<typeof buildExtras>;
@@ -59,11 +66,20 @@ export class PikeScene {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(pixelRatioFor(gfx.quality, window.devicePixelRatio));
     this.renderer.info.autoReset = false; // the post chain renders several passes per frame; reset once per frame
-    this.scene.add(this.sunlight, this.ambient);
-    this.sunlight.position.set(10, 30, 5);
+    this.scene.add(this.sunlight, this.sunlight.target, this.ambient);
+    const sh = this.sunlight.shadow;
+    sh.camera.left = sh.camera.bottom = -SHADOW_HALF_M;
+    sh.camera.right = sh.camera.top = SHADOW_HALF_M;
+    sh.camera.near = 1;
+    sh.camera.far = 60;
+    sh.bias = -0.0004;
+    sh.normalBias = 0.02;
+    sh.radius = 2.5;
+    sh.intensity = 0.85;
     this.ctx = { scene: this.scene, camera: this.camera, renderer: this.renderer, sim, gfx, uTime: { value: 0 }, water: createWaterUniforms(sim.world.maxDepth), rng: (salt) => seededRng(sim.seed * 2654435761 + salt) };
     this.rig = new CameraRig(this.camera);
     setOutlinesVisible(this.camera, gfx.style === "stylised");
+    this.applyLook();
     this.fish = buildFish(this.ctx);
     this.hatch = new HatchBurst(this.scene);
     this.particles = buildParticles(this.ctx);
@@ -76,6 +92,7 @@ export class PikeScene {
     this.shadows = buildShadows(this.ctx);
       this.shadows.setEnabled(this.shadowsOn);
     this.parts = this.partList();
+    this.markShadows();
     this.resize();
     this.buildPostChain();
     window.addEventListener("resize", this.onResize);
@@ -90,10 +107,60 @@ export class PikeScene {
     return [this.terrain, this.plants, this.water, this.fish, this.particles, this.extras, this.above, this.shafts, this.shadows];
   }
 
-  /** High quality renders through the post chain; low renders straight to the canvas. */
+  /** Tone curve and sun shadow map for the current settings. */
+  private applyLook(): void {
+    const tone = toneFor(this.gfx.style);
+    this.renderer.toneMapping = tone.mapping;
+    this.renderer.toneMappingExposure = tone.exposure;
+    const on = sunShadows(this.gfx);
+    this.renderer.shadowMap.enabled = on;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.sunlight.castShadow = on;
+    const n = shadowTexels(this.gfx);
+    const sh = this.sunlight.shadow;
+    if (sh.mapSize.x !== n) {
+      sh.mapSize.set(n, n);
+      sh.map?.dispose(); // made again at the new size
+      sh.map = null;
+    }
+  }
+
+  /** Everything solid in the lake casts and takes shadows; the world above the water does not. */
+  private markShadows(): void {
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !(m.material instanceof THREE.MeshStandardMaterial) || this.above.owns(m)) return;
+      m.receiveShadow = true;
+      m.castShadow = m.name !== "lakebed" && !m.material.transparent;
+    });
+  }
+
+  /** Keep the shadow map over what the camera looks at, moved in whole texels so its edges do not crawl. */
+  private aimSun(): void {
+    const dir = this.sunDir.copy(this.ctx.water.uWaterSun.value).normalize();
+    if (!this.sunlight.castShadow) {
+      this.sunlight.position.copy(dir).multiplyScalar(30);
+      return;
+    }
+    const at = this.sunlight.target.position;
+    this.camera.getWorldDirection(at);
+    at.y = 0;
+    at.multiplyScalar(SHADOW_HALF_M * 0.55).add(this.rig.position);
+    // snap across the light's own axes
+    const texel = (2 * SHADOW_HALF_M) / shadowTexels(this.gfx);
+    this.sunSide.set(dir.y, -dir.x, 0).normalize();
+    this.sunUp.crossVectors(dir, this.sunSide);
+    const a = at.dot(this.sunSide);
+    const b = at.dot(this.sunUp);
+    at.addScaledVector(this.sunSide, Math.round(a / texel) * texel - a).addScaledVector(this.sunUp, Math.round(b / texel) * texel - b);
+    this.sunlight.position.copy(at).addScaledVector(dir, 30);
+    this.sunlight.shadow.camera.up.copy(this.sunUp);
+  }
+
+  /** High quality and up render through the post chain; low renders straight to the canvas. */
   private buildPostChain(): void {
     this.post?.dispose();
-    this.post = this.gfx.quality === "high" ? buildPost(this.ctx) : null;
+    this.post = usesPost(this.gfx.quality) ? buildPost(this.ctx) : null;
     this.resize();
   }
 
@@ -109,12 +176,15 @@ export class PikeScene {
     const styleChanged = s.style !== this.gfx.style;
     this.gfx = s;
     this.ctx.gfx = s;
+    this.applyLook();
     if (qualityChanged) this.renderer.setPixelRatio(pixelRatioFor(s.quality, window.devicePixelRatio));
     if (qualityChanged || styleChanged) this.buildPostChain();
     if (styleChanged && !qualityChanged) {
       this.shadows.dispose();
       this.shadows = buildShadows(this.ctx);
       this.shadows.setEnabled(this.shadowsOn);
+      this.shafts.dispose();
+      this.shafts = buildShafts(this.ctx);
       this.parts = this.partList();
     }
     setOutlinesVisible(this.camera, s.style === "stylised");
@@ -128,6 +198,7 @@ export class PikeScene {
     this.particles = buildParticles(this.ctx);
     this.shafts.dispose();
     this.shafts = buildShafts(this.ctx);
+    this.markShadows();
     this.shadows.dispose();
     this.shadows = buildShadows(this.ctx);
       this.shadows.setEnabled(this.shadowsOn);
@@ -138,6 +209,7 @@ export class PikeScene {
   toggleShadows(): boolean {
     this.shadowsOn = !this.shadowsOn;
     this.shadows.setEnabled(this.shadowsOn);
+    this.sunlight.shadow.intensity = this.shadowsOn ? 0.85 : 0;
     return this.shadowsOn;
   }
 
@@ -157,6 +229,7 @@ export class PikeScene {
         }
       }
     } finally {
+      this.sunlight.dispose();
       this.renderer.dispose();
     }
   }
@@ -240,13 +313,14 @@ export class PikeScene {
 
     // Light follows the time of day; water colour and absorption are driven from env after the camera moves.
     const day = env.light;
-    this.sunlight.intensity = 0.15 + 1.6 * day;
-    this.ambient.intensity = 0.25 + 0.8 * day;
+    this.sunlight.intensity = 0.2 + 3.1 * day;
+    this.sunlight.color.copy(this.ctx.water.uSunColor.value);
+    this.ambient.intensity = 0.3 + 1.0 * day;
 
     this.rig.update(player, look, this.ctx.sim.world, dt);
     // drop what the water's absorption hides (and draw distant fish coarser): the triangle budget
     const cam = this.rig.position;
-    const view = { x: cam.x, y: cam.y, z: cam.z, radius: fogCullRadius(env.visibilityM, cam.y > 0) };
+    const view = cullView(this.camera, cam, env.visibilityM);
     this.fish.update(player, this.rig.hidesPlayer, view);
     this.terrain.update(view);
     this.plants.update(view);
@@ -259,6 +333,8 @@ export class PikeScene {
     plantFadeScale.value = Math.min(1, Math.max(0.03, player.lengthCm / 22));
     this.hatch.update(timeS);
     this.water.update(env, this.rig.position.y);
+    this.aimSun();
+    this.sunlight.shadow.autoUpdate = this.rig.position.y <= 0; // a leap shows the whole shore: keep the last map
     this.particles.update(timeS, dt, this.rig.position, env);
     this.shafts.update(env, this.rig.position);
     this.extras.update(timeS);

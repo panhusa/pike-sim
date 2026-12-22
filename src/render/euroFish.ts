@@ -11,29 +11,30 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
   eel: {
     body: [
       [0, 0.004, 0.004, 0.006],
-      [0.03, 0.012, 0.01, 0.014],
-      [0.08, 0.016, 0.014, 0.016],
-      [0.2, 0.017, 0.016, 0.016],
-      [0.5, 0.017, 0.016, 0.016],
-      [0.75, 0.015, 0.014, 0.014],
-      [0.92, 0.01, 0.01, 0.009],
-      [0.98, 0.005, 0.005, 0.004],
+      [0.03, 0.013, 0.011, 0.015],
+      [0.08, 0.022, 0.02, 0.022],
+      [0.2, 0.027, 0.026, 0.025],
+      [0.5, 0.027, 0.026, 0.024],
+      [0.75, 0.022, 0.021, 0.018],
+      [0.92, 0.014, 0.014, 0.009],
+      [0.98, 0.009, 0.009, 0.004],
     ],
     squareness: 2,
     gillT: 0.1,
     eye: { t: 0.04, yFrac: 0.4, r: 0.006 },
     mouth: { tEnd: 0.03, yFrac: -0.1 },
-    dorsal1: { t0: 0.25, t1: 0.97, h: (u) => 0.012 + 0.006 * (1 - u), sweep: 0.0 },
-    anal: { t0: 0.3, t1: 0.97, h: (u) => 0.01 + 0.005 * (1 - u), sweep: 0.0 },
-    caudal: { len: 0.02, span: 0.02, fork: 0 },
+    dorsal1: { t0: 0.25, t1: 0.97, h: (u) => 0.018 * Math.min(1, 0.15 + u * 8), sweep: 0.0 },
+    anal: { t0: 0.3, t1: 0.97, h: (u) => 0.016 * Math.min(1, 0.15 + u * 8), sweep: 0.0 },
+    caudal: { len: 0.035, span: 0.022, fork: 0 },
     pectoral: { t: 0.11, len: 0.025 },
     pelvic: { t: 0.5, len: 0.001 },
+    snake: true,
   },
   // ruffe: a small stocky perch with one long spiny dorsal and a big head
   ruffe: {
     body: [
       [0, 0.008, 0.008, 0.01],
-      [0.05, 0.04, 0.03, 0.03],
+      [0.05, 0.05, 0.038, 0.036],
       [0.12, 0.075, 0.055, 0.05],
       [0.25, 0.1, 0.075, 0.058],
       [0.4, 0.1, 0.078, 0.055],
@@ -45,6 +46,7 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
     gillT: 0.3,
     eye: { t: 0.12, yFrac: 0.4, r: 0.026 },
     mouth: { tEnd: 0.08, yFrac: -0.2 },
+    spiny: true,
     dorsal1: { t0: 0.25, t1: 0.7, h: (u) => 0.035 + bump(u * 0.9 + 0.05, 0.06, 0.5), sweep: 0.02 },
     anal: { t0: 0.6, t1: 0.74, h: (u) => 0.02 + bump(u, 0.04, 0.6), sweep: 0.02 },
     caudal: { len: 0.14, span: 0.1, fork: 0.2 },
@@ -55,8 +57,8 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
   zander: {
     body: [
       [0, 0.005, 0.005, 0.008],
-      [0.04, 0.026, 0.02, 0.02],
-      [0.1, 0.043, 0.036, 0.032],
+      [0.04, 0.03, 0.025, 0.024],
+      [0.1, 0.046, 0.04, 0.034],
       [0.2, 0.06, 0.05, 0.04],
       [0.35, 0.07, 0.058, 0.042],
       [0.5, 0.068, 0.058, 0.04],
@@ -68,6 +70,7 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
     gillT: 0.22,
     eye: { t: 0.1, yFrac: 0.45, r: 0.022 },
     mouth: { tEnd: 0.1, yFrac: -0.05 },
+    spiny: true,
     dorsal1: { t0: 0.27, t1: 0.47, h: (u) => 0.03 + 0.05 * Math.pow(1 - u, 0.6) * Math.min(1, u * 8 + 0.4), sweep: 0.03 },
     dorsal2: { t0: 0.52, t1: 0.7, h: (u) => 0.02 + bump(u * 0.9 + 0.08, 0.04, 0.6), sweep: 0.03 },
     anal: { t0: 0.6, t1: 0.74, h: (u) => 0.02 + bump(u * 0.9 + 0.08, 0.04, 0.6), sweep: 0.025 },
@@ -97,12 +100,17 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
     caudal: { len: 0.07, span: 0.08, fork: 0 },
     pectoral: { t: 0.2, len: 0.09 },
     pelvic: { t: 0.2, len: 0.06 },
+    // one long whisker on the chin and a short one at each nostril
+    barbels: [
+      { t: 0.035, yFrac: -0.98, side: 0, len: 0.05, dir: [0.35, -1, 0], r: 0.0036 },
+      { t: 0.018, yFrac: 0.7, side: 0.55, len: 0.018, dir: [0.7, 0.7, 0.4], r: 0.0022 },
+    ],
   },
   // asp: a slim silver chub with a sharply forked tail and an oversized, upturned mouth
   asp: {
     body: [
       [0, 0.005, 0.005, 0.008],
-      [0.04, 0.024, 0.024, 0.018],
+      [0.04, 0.029, 0.03, 0.021],
       [0.1, 0.045, 0.044, 0.03],
       [0.2, 0.062, 0.062, 0.038],
       [0.35, 0.07, 0.07, 0.04],
@@ -140,19 +148,28 @@ export const EURO_ANATOMY: Record<EuroFish, Anatomy> = {
     mouth: { tEnd: 0.12, yFrac: -0.05 },
     dorsal1: { t0: 0.22, t1: 0.27, h: (u) => 0.015 + bump(u, 0.012), sweep: 0.0 },
     anal: { t0: 0.38, t1: 0.92, h: (u) => 0.025 + bump(u * 0.9, 0.025, 0.5), sweep: 0.0 },
-    caudal: { len: 0.07, span: 0.07, fork: 0 },
-    pectoral: { t: 0.2, len: 0.07 },
-    pelvic: { t: 0.42, len: 0.045 },
+    caudal: { len: 0.09, span: 0.062, fork: 0 },
+    pectoral: { t: 0.2, len: 0.09 },
+    pelvic: { t: 0.42, len: 0.05 },
+    // two long feelers from the upper jaw, four short ones under the chin
+    barbels: [
+      { t: 0.03, yFrac: 0.25, side: 1, len: 0.2, dir: [0.75, 0.3, 0.75], r: 0.0056 },
+      { t: 0.045, yFrac: -0.8, side: 0.95, len: 0.06, dir: [0.2, -0.8, 0.5], r: 0.0036 },
+      { t: 0.03, yFrac: -0.9, side: 0.55, len: 0.045, dir: [0.35, -0.9, 0.25], r: 0.0032 },
+    ],
   },
 };
 
 const plain = { pattern: "none" as const, patternColor: "#000000", patternCount: 0 };
 
 export const EURO_SKINS: Record<EuroFish, SkinSpec> = {
-  eel: { back: "#1f2a1a", flank: "#4a4a22", belly: "#d8c870", fins: ["#252a1a", "#252a1a", "#3a3a20", "#252a1a", "#4a4a28", "#4a4a28"], iris: "#a8a068", ...plain, scalesAlong: 140, scalesAround: 8, scaleContrast: 0.05, metal: 0.05, rough: 0.35, lateralSag: 0, sheen: 0.3 },
-  ruffe: { back: "#4a4a28", flank: "#8c8444", belly: "#d6cfa0", fins: ["#6e6a40", "#6e6a40", "#8c8444", "#7a7444", "#9a9050", "#9a9050"], iris: "#c8a050", pattern: "spots", patternColor: "#2a2814", patternCount: 30, scalesAlong: 40, scalesAround: 14, scaleContrast: 0.4, metal: 0.1, rough: 0.5, lateralSag: 0, sheen: 0.12 },
-  zander: { back: "#3a4a3c", flank: "#8e9a78", belly: "#e8e8d8", fins: ["#6a6a58", "#6a6a58", "#a8a690", "#7a7a68", "#b8b098", "#b8b098"], iris: "#d8dccc", pattern: "bars", patternColor: "#2a362a", patternCount: 7, scalesAlong: 70, scalesAround: 20, scaleContrast: 0.45, metal: 0.25, rough: 0.35, lateralSag: 0, sheen: 0.25 },
-  burbot: { back: "#3a3418", flank: "#7a6c30", belly: "#c8bc80", fins: ["#4a4220", "#4a4220", "#5a5028", "#4a4220", "#6a5c30", "#6a5c30"], iris: "#b89a40", pattern: "spots", patternColor: "#201a0a", patternCount: 24, scalesAlong: 120, scalesAround: 14, scaleContrast: 0.05, metal: 0.03, rough: 0.55, lateralSag: 0, sheen: 0.1 },
-  asp: { back: "#2e4650", flank: "#b8c4c8", belly: "#f0f0ec", fins: ["#6a6a66", "#6a6a66", "#a8b0b4", "#4a5256", "#a8b0b4", "#a8b0b4"], iris: "#e0e0d0", ...plain, scalesAlong: 56, scalesAround: 17, scaleContrast: 0.7, metal: 0.8, rough: 0.25, lateralSag: 0.05, sheen: 0.6 },
-  wels: { back: "#1a1e16", flank: "#4a4c34", belly: "#cfc9a8", fins: ["#26281c", "#26281c", "#3a3c2a", "#26281c", "#3a3c2a", "#3a3c2a"], iris: "#6a6a40", pattern: "spots", patternColor: "#12140e", patternCount: 36, scalesAlong: 160, scalesAround: 12, scaleContrast: 0.02, metal: 0.03, rough: 0.4, lateralSag: 0, sheen: 0.18 },
+  // eel: dark above, brassy below, with a fairly sharp line between; slime makes it the glossiest fish here
+  eel: { back: "#1c2414", flank: "#5a5626", belly: "#dccb78", fins: ["#252a1a", "#252a1a", "#5a5630", "#252a1a", "#4a4a28", "#4a4a28"], iris: "#c0a850", ...plain, counterShade: [0.3, 0.46, 0.5, 0.7], scalesAlong: 140, scalesAround: 8, scaleContrast: 0.05, metal: 0.08, rough: 0.2, lateralSag: 0, sheen: 0.55 },
+  ruffe: { back: "#4a4826", flank: "#978c48", belly: "#dcd6ac", fins: ["#7c754a", "#7c754a", "#968c50", "#857e4c", "#a39858", "#a39858"], iris: "#7a5a90", pattern: "freckles", patternColor: "#241f10", patternCount: 46, finSpots: "#2a2412", scalesAlong: 40, scalesAround: 14, scaleContrast: 0.5, metal: 0.18, rough: 0.42, lateralSag: -0.03, sheen: 0.18 },
+  // zander: broken bars on a pale brassy flank, a glassy eye, spotted dorsal fins
+  zander: { back: "#34442f", flank: "#a09468", belly: "#eeeede", fins: ["#7e7c62", "#7e7c62", "#aaa890", "#85836c", "#a0987a", "#b3a988"], iris: "#bfc4a0", pattern: "brokenBars", patternColor: "#273322", patternCount: 9, finSpots: "#25281c", scalesAlong: 70, scalesAround: 22, scaleContrast: 0.55, metal: 0.3, rough: 0.32, lateralSag: -0.02, sheen: 0.28 },
+  burbot: { back: "#4a3f1c", flank: "#8c7a38", belly: "#d3c792", fins: ["#5c5026", "#5c5026", "#75683a", "#5c5026", "#80703a", "#a39660"], iris: "#b89a40", pattern: "marble", patternColor: "#1c1608", patternCount: 34, scalesAlong: 120, scalesAround: 14, scaleContrast: 0.05, metal: 0.03, rough: 0.36, lateralSag: 0, sheen: 0.25 },
+  asp: { back: "#2b444e", flank: "#bccacd", belly: "#f3f4f0", fins: ["#6a6a66", "#6a6a66", "#b0a49c", "#4a5256", "#b4b4ae", "#c0a89c"], iris: "#e4dfae", ...plain, scalesAlong: 62, scalesAround: 19, scaleContrast: 0.75, metal: 0.82, rough: 0.22, lateralSag: 0.05, sheen: 0.6 },
+  // wels: scaleless, near black above, pale clouds on the flank
+  wels: { back: "#14180f", flank: "#3c3f28", belly: "#d8d1b2", fins: ["#24261a", "#24261a", "#45452f", "#24261a", "#3a3a28", "#5a573e"], iris: "#a89a48", pattern: "marble", patternColor: "#6a6844", patternCount: 24, scalesAlong: 160, scalesAround: 12, scaleContrast: 0, metal: 0.04, rough: 0.27, lateralSag: 0, sheen: 0.38 },
 };
