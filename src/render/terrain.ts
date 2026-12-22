@@ -1,83 +1,158 @@
 import * as THREE from "three";
 import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { RenderCtx } from "./ctx";
+import { seededRng, type RenderCtx } from "./ctx";
+import { litterColor, litterPars } from "./shaders/litter.glsl";
 import { GridCull, InstanceCull, type CullView } from "./cull";
-import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars, rockColor, rockFragmentPars } from "./shaders/lakebed.glsl";
+import { GROUND_TILE_M, GROUND, groundMix, groundUniforms, type GroundUniforms } from "./groundTextures";
+import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars, rockColor, rockFragmentPars, rockNormal, rockVertex, rockVertexPars } from "./shaders/lakebed.glsl";
+import type { World } from "../sim/world";
 import { applyCaustics, applyWater } from "./water";
 
+const BARK_TILE_M = GROUND_TILE_M[GROUND.bark]!;
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
-/** Water-worn rock: a sphere with a few broad lumps, flattened at the base, smooth-shaded (the grain is in the shader). */
-function stoneGeometry(variant: number): THREE.BufferGeometry {
-  const raw = new THREE.IcosahedronGeometry(1, 2);
+/** A boulder: a ball with flat faces chiselled off it, worn smooth, its foot flattened. */
+export function stoneGeometry(variant: number, detail: number): THREE.BufferGeometry {
+  const raw = new THREE.IcosahedronGeometry(1, detail);
   raw.deleteAttribute("normal");
   raw.deleteAttribute("uv");
   const g = mergeVertices(raw, 1e-4);
   raw.dispose();
+  const rng = seededRng(7001 + variant * 131);
+  const cuts = Array.from({ length: 11 }, () => ({ n: new THREE.Vector3(rng() - 0.5, (rng() - 0.5) * 0.9, rng() - 0.5).normalize(), at: 0.62 + rng() * 0.3 }));
+  const squash = [0.62, 0.5, 0.78][variant]!;
   const p = g.attributes.position!;
-  const squash = [0.7, 0.55, 0.85][variant]!;
-  const jitter = [0.32, 0.25, 0.4][variant]!;
+  const v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    const z = p.getZ(i);
-    const v = variant * 2.1;
-    const k = 1 + jitter * (0.6 * Math.sin(x * 2.3 + v) * Math.cos(z * 2.1 - v) + 0.35 * Math.sin(y * 4.1 + x * 3.2 + v) + 0.18 * Math.sin(z * 6.3 + y * 5.2 + v));
-    p.setXYZ(i, x * k, Math.max(y * k * squash, -0.35), z * k);
+    v.fromBufferAttribute(p, i);
+    const k = variant * 2.1;
+    const wear = 0.07 * Math.sin(v.x * 2.3 + k) * Math.cos(v.z * 2.1 - k) + 0.035 * Math.sin(v.y * 5.1 + v.x * 4.2 + k) + 0.02 * Math.sin(v.z * 9.3 + v.y * 7.2 + k);
+    for (const c of cuts) {
+      const over = v.dot(c.n) - c.at;
+      if (over > 0) v.addScaledVector(c.n, -over * 0.82);
+    }
+    v.multiplyScalar(1 + wear);
+    p.setXYZ(i, v.x, Math.max(v.y * squash, -0.3), v.z);
   }
   g.computeVertexNormals();
   return g;
 }
 
-/** Bark brightness 0.4..1.2: long vertical ridges that wander along the log. Continuous around the seam. */
-function barkShade(angle: number, along: number, k: number): number {
-  const ridge = Math.sin(angle * 6 + Math.sin(along * 1.7 + k) * 1.6 + k);
-  const fine = Math.sin(angle * 17 + along * 0.9 + k * 3);
-  return 0.78 + 0.28 * ridge + 0.1 * fine;
-}
-
-function paintBark(g: THREE.BufferGeometry, base: THREE.Color, k: number, axis: "y" | "stub"): void {
+/** A fallen leaf 1 long along +y, its edges curled up: a grid, so it bends smoothly. */
+function leafGeometry(): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(1, 1, 4, 6);
   const p = g.attributes.position!;
-  const col = new Float32Array(p.count * 3);
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    const z = p.getZ(i);
-    const s = clamp01(barkShade(Math.atan2(z, x), axis === "y" ? y : y * 3, k) / 1.2) * 1.2;
-    col.set([base.r * s, base.g * s, base.b * s], i * 3);
+    const v = p.getY(i) + 0.5, u = p.getX(i) * 2;
+    const half = 0.5 * Math.pow(Math.sin(Math.PI * Math.pow(v, 0.8)), 0.75);
+    p.setXYZ(i, u * half, v - 0.5, 0.22 * u * u * half + 0.1 * Math.sin(v * 4 + 0.6) - 0.05);
   }
-  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
 }
 
-/** A log: bark-shaded cylinder along local Y with 2-4 branch stubs, merged into one geometry. */
+/** A sunken trunk along local Y: slightly bent and uneven, with the stumps of 2-4 branches. uv: bark tiles round and along it. */
 function logGeometry(radius: number, length: number, rng: () => number): THREE.BufferGeometry {
-  const bark = new THREE.Color(0x4a3a2b);
   const parts: THREE.BufferGeometry[] = [];
-  const trunk = new THREE.CylinderGeometry(radius * 0.85, radius, length, 12, 10);
-  paintBark(trunk, bark, rng() * 6, "y");
+  const bark = (g: THREE.BufferGeometry, r: number, len: number): void => {
+    const uv = g.attributes.uv!;
+    const round = Math.max(1, Math.round((2 * Math.PI * r) / BARK_TILE_M));
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * round, (uv.getY(i) * len) / BARK_TILE_M);
+  };
+  const trunk = new THREE.CylinderGeometry(radius * 0.8, radius, length, 20, 18);
+  bark(trunk, radius, length);
   parts.push(trunk);
   const stubs = 2 + Math.floor(rng() * 3);
   for (let i = 0; i < stubs; i++) {
-    const len = radius * (1.2 + rng() * 1.6);
-    const r = radius * (0.2 + rng() * 0.15);
-    const s = new THREE.CylinderGeometry(r * 0.6, r, len, 6, 2);
+    const len = radius * (1.4 + rng() * 2.4);
+    const r = radius * (0.2 + rng() * 0.18);
+    const s = new THREE.CylinderGeometry(r * 0.45, r, len, 9, 4);
+    bark(s, r, len);
     s.translate(0, len * 0.45, 0);
-    paintBark(s, bark.clone().multiplyScalar(0.9), rng() * 6, "stub");
     const along = (rng() - 0.5) * length * 0.8;
     const a = rng() * Math.PI * 2;
     const rr = radius * (0.85 + 0.15 * (0.5 - along / length));
-    const m = new THREE.Matrix4().makeRotationY(-a).multiply(new THREE.Matrix4().makeTranslation(rr * 0.9, along, 0)).multiply(new THREE.Matrix4().makeRotationZ(-(0.9 + rng() * 0.5)));
+    const m = new THREE.Matrix4().makeRotationY(-a).multiply(new THREE.Matrix4().makeTranslation(rr * 0.8, along, 0)).multiply(new THREE.Matrix4().makeRotationZ(-(0.7 + rng() * 0.6)));
     s.applyMatrix4(m);
     parts.push(s);
   }
-  const merged = mergeGeometries(parts, false)!;
-  for (const g of parts) g.dispose();
-  return merged;
+  const g = mergeGeometries(parts, false)!;
+  for (const x of parts) x.dispose();
+  const p = g.attributes.position!;
+  const k = rng() * 6;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i) / length;
+    const swell = 1 + 0.07 * Math.sin(y * 17 + k) + 0.05 * Math.sin(Math.atan2(p.getZ(i), p.getX(i)) * 3 + y * 5 + k);
+    p.setX(i, p.getX(i) * swell + radius * 0.5 * Math.sin(y * 3.4 + k));
+    p.setZ(i, p.getZ(i) * swell + radius * 0.35 * Math.sin(y * 4.6 + k * 2));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** The bed's material. Its geometry carries `aMix` (groundMix) and `aGround` (place in the textures, m) besides a colour that tints them (mid grey: as painted). */
+export function bedMaterial(ground: GroundUniforms): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, ground);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>${lakebedVertexPars}`)
+      .replace("#include <project_vertex>", `#include <project_vertex>${lakebedVertex}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>${lakebedFragmentPars}`)
+      .replace("#include <color_fragment>", `#include <color_fragment>${lakebedColor}`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
+  };
+  m.customProgramCacheKey = () => "bed4";
+  return m;
+}
+
+/** Weathered stone, or bark, with moss on what faces up. */
+export function rockMaterial(ground: GroundUniforms, bark = false): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: bark ? 1 : 0.95 });
+  if (bark) m.defines = { ...m.defines, ROCK_BARK: "" };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, ground);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>${rockVertexPars}`)
+      .replace("#include <project_vertex>", `#include <project_vertex>${rockVertex}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>${rockFragmentPars}`)
+      .replace("#include <color_fragment>", `#include <color_fragment>${rockColor}`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${rockNormal}`);
+  };
+  m.customProgramCacheKey = () => "rock2" + (bark ? "b" : "");
+  return m;
+}
+
+/** Height of the land as drawn: it rises out of the water, then follows the bank. A step at the edge would show the grid's squares. */
+export const landHeight = (w: World, x: number, z: number): number => Math.min(w.bankY(x, z), Math.max(0, -w.edgeDist(x, z)) * 1.4);
+
+/**
+ * Where each vertex of the bed grid (`y`: its heights, seg x seg cells) lies in the ground textures, in metres. Laid
+ * straight from above, a steep river bank would stretch its pattern, so on the river the way across is measured along
+ * the slope, outwards from the middle of the channel.
+ */
+export function groundCoords(w: World, y: ArrayLike<number>, seg: number): Float32Array {
+  const n = seg + 1, e = w.size / seg, half = w.size / 2;
+  const out = new Float32Array(n * n * 2);
+  for (let c = 0; c < n; c++) {
+    const x = c * e - half;
+    const mid = w.shape === "river" ? Math.min(seg, Math.max(0, Math.round((w.centreZ(x) + half) / e))) : -1;
+    for (let r = 0; r < n; r++) out.set([x, r * e - half], (r * n + c) * 2);
+    if (mid < 0) continue;
+    for (const dir of [1, -1])
+      for (let r = mid + dir; r >= 0 && r < n; r += dir) {
+        const i = r * n + c, j = i - dir * n;
+        out[i * 2 + 1] = out[j * 2 + 1]! + dir * Math.hypot(e, y[i]! - y[j]!);
+      }
+  }
+  return out;
 }
 
 /**
- * Lakebed (vertex colours by depth and slope, fbm detail in the shader), stones, logs and leaf litter.
+ * Lakebed (kinds of ground by depth and slope, from the painted textures), stones, logs and leaf litter.
  * `update` cuts the bed grid, stones and litter down to what the water's absorption leaves visible (fogCullRadius).
  */
 export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; dispose(): void } {
@@ -99,25 +174,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
     applyWater(m, ctx);
     mats.push(m);
   };
-  /** Mottling, relief and an algae coat for stones and logs (before finish). */
-  const rough = (m: THREE.Material): void => {
-    m.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>${lakebedVertexPars}`).replace(
-        "#include <project_vertex>",
-        `#include <project_vertex>
-        vec4 rockWp = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-        rockWp = instanceMatrix * rockWp;
-        #endif
-        vBedWorld = (modelMatrix * rockWp).xyz;`,
-      );
-      shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", `#include <common>${rockFragmentPars}`)
-        .replace("#include <color_fragment>", `#include <color_fragment>${rockColor}`)
-        .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
-    };
-    m.customProgramCacheKey = () => "rock1";
-  };
+  const ground = ctx.ground ?? groundUniforms();
   const add = (o: THREE.Object3D): void => {
     ctx.scene.add(o);
     added.push(o);
@@ -130,41 +187,30 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   geos.push(g);
   const pos = g.attributes.position!;
   const col = new Float32Array(pos.count * 3);
-  const sand = new THREE.Color(0xc2b183);
-  const silt = new THREE.Color(0x857a58);
-  const mud = new THREE.Color(0x4d4939);
-  const bank = new THREE.Color(0x4f5b34);
+  const mix = new Float32Array(pos.count * 4);
+  const wet = new THREE.Color(0.5, 0.5, 0.5); // the texture's own colour
+  const deepTone = new THREE.Color(0.36, 0.37, 0.36);
+  const bank = new THREE.Color(0.32, 0.42, 0.2);
   const c = new THREE.Color();
-  const jr = ctx.rng(31);
   const e = w.size / seg;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const d = w.depthAt(x, z);
     const dry = w.shape === "river" ? d <= 0 : Math.hypot(x, z) / (w.size / 2) >= 1;
-    pos.setY(i, dry ? w.bankY(x, z) : -d);
+    pos.setY(i, dry ? landHeight(w, x, z) : -d);
+    const slope = Math.hypot(w.depthAt(x + e, z) - w.depthAt(x - e, z), w.depthAt(x, z + e) - w.depthAt(x, z - e)) / (2 * e);
+    const k = groundMix(x, z, d, slope);
     if (dry) c.copy(bank);
-    else {
-      const slope = Math.hypot(w.depthAt(x + e, z) - w.depthAt(x - e, z), w.depthAt(x, z + e) - w.depthAt(x, z - e)) / (2 * e);
-      const deep = clamp01(d / (w.maxDepth * 0.8));
-      c.copy(sand).lerp(silt, clamp01(deep * 1.6 + slope * 3)).lerp(mud, clamp01((deep - 0.45) * 1.8));
-    }
-    const j = 0.92 + jr() * 0.16;
-    col.set([c.r * j, c.g * j, c.b * j], i * 3);
+    else c.copy(wet).lerp(deepTone, clamp01(d / (w.maxDepth * 0.8)));
+    mix.set(dry ? [k.gravel * 0.5, 0, 0.8, k.tone] : [k.gravel, k.silt, k.algae, k.tone], i * 4);
+    col.set([c.r, c.g, c.b], i * 3);
   }
+  g.setAttribute("aMix", new THREE.BufferAttribute(mix, 4));
+  g.setAttribute("aGround", new THREE.BufferAttribute(groundCoords(w, Float32Array.from({ length: pos.count }, (_, i) => pos.getY(i)), seg), 2));
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   g.computeVertexNormals();
-  const bedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
-  bedMat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>${lakebedVertexPars}`)
-      .replace("#include <project_vertex>", `#include <project_vertex>${lakebedVertex}`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>${lakebedFragmentPars}`)
-      .replace("#include <color_fragment>", `#include <color_fragment>${lakebedColor}`)
-      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
-  };
-  bedMat.customProgramCacheKey = () => "bed2";
+  const bedMat = bedMaterial(ground);
   finish(bedMat);
   const bed = new THREE.Mesh(g, bedMat);
   bed.name = "lakebed";
@@ -174,8 +220,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   // Stones: three variants, denser in the shallows.
   const stoneCount = Math.round((low ? 300 : 600) * Math.min(3, w.areaMul));
   const sr = ctx.rng(4242);
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
-  rough(stoneMat);
+  const stoneMat = rockMaterial(ground);
   finish(stoneMat);
   const tmp = new THREE.Object3D();
   const tint = new THREE.Color();
@@ -192,7 +237,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   }
   const perVariant = [0, 1, 2].map((v) => spots.filter((_, i) => i % 3 === v));
   perVariant.forEach((list, v) => {
-    const sg = stoneGeometry(v);
+    const sg = stoneGeometry(v, low ? 2 : 3);
     geos.push(sg);
     const im = new THREE.InstancedMesh(sg, stoneMat, list.length);
     list.forEach((sp, i) => {
@@ -201,8 +246,8 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
       tmp.scale.set(sp.s * (0.8 + sr() * 0.5), sp.s * (0.7 + sr() * 0.5), sp.s * (0.8 + sr() * 0.5));
       tmp.updateMatrix();
       im.setMatrixAt(i, tmp.matrix);
-      const grey = 0.16 + sr() * 0.22;
-      tint.setRGB(grey * (1.05 + sr() * 0.15), grey * (0.98 + sr() * 0.08), grey * (0.8 + sr() * 0.12));
+      const grey = 0.7 + sr() * 0.75; // over the stone texture
+      tint.setRGB(grey * (1 + sr() * 0.2), grey * (0.97 + sr() * 0.08), grey * (0.82 + sr() * 0.16));
       im.setColorAt(i, tint);
     });
     im.instanceMatrix.needsUpdate = true;
@@ -213,8 +258,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   });
 
   // Sunken logs.
-  const logMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
-  rough(logMat);
+  const logMat = rockMaterial(ground, true);
   finish(logMat);
   const lr = ctx.rng(5353);
   for (const l of w.logs) {
@@ -232,21 +276,15 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   }
 
   // Leaf litter: flat leaf-shaped decals scattered around the reed patches.
-  const perReed = low ? 6 : 12;
-  const litterGeo = new THREE.CircleGeometry(0.07, 14);
-  {
-    // a birch leaf: pointed tip, round base, slightly cupped
-    const p = litterGeo.attributes.position!;
-    for (let i = 0; i < p.count; i++) {
-      const y = p.getY(i) / 0.07;
-      const taper = Math.max(0, 1 - 0.55 * Math.max(0, y) - 0.45 * Math.max(0, y) ** 4);
-      const x = p.getX(i) * taper;
-      p.setXYZ(i, x, p.getY(i) * (y > 0 ? 1.25 : 0.85), Math.abs(x) * 0.35);
-    }
-    litterGeo.computeVertexNormals();
-  }
+  const perReed = low ? 10 : 24;
+  const litterGeo = leafGeometry();
   geos.push(litterGeo);
-  const litterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, side: THREE.DoubleSide });
+  const litterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide });
+  litterMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vLeaf;\nvarying float vLeafId;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvLeaf = uv;\nvLeafId = fract(instanceMatrix[3].x * 7.31 + instanceMatrix[3].z * 3.17);");
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec2 vLeaf;\nvarying float vLeafId;${litterPars}`).replace("#include <color_fragment>", `#include <color_fragment>${litterColor}`);
+  };
+  litterMat.customProgramCacheKey = () => "litter1";
   finish(litterMat);
   const litter = new THREE.InstancedMesh(litterGeo, litterMat, w.reeds.length * perReed);
   const tr = ctx.rng(6161);
@@ -260,10 +298,11 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
       const x = r.x + Math.cos(a) * d;
       const z = r.z + Math.sin(a) * d;
       if (w.shape === "river" ? !w.inWater(x, z) : Math.hypot(x, z) > (w.size / 2) * 0.97) continue;
-      const s = 0.7 + tr() * 1.1;
-      tmp.position.set(x, w.bottomY(x, z) + 0.012, z);
-      tmp.rotation.set(-Math.PI / 2 + (tr() - 0.5) * 0.3, tr() * Math.PI * 2, 0);
-      tmp.scale.set(s * 0.55, s, 1);
+      const s = 0.05 + tr() * 0.055; // m
+      const slim = tr() < 0.35 ? 0.32 : 0.6 + tr() * 0.2; // willow, or birch and alder
+      tmp.position.set(x, w.bottomY(x, z) + 0.006, z);
+      tmp.rotation.set(-Math.PI / 2 + (tr() - 0.5) * 0.35, tr() * Math.PI * 2, (tr() - 0.5) * 0.3);
+      tmp.scale.set(s * slim, s, s);
       tmp.updateMatrix();
       litter.setMatrixAt(n, tmp.matrix);
       litter.setColorAt(n, tint.copy(leaf[Math.floor(tr() * leaf.length)]!).multiplyScalar(0.8 + tr() * 0.5));

@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type { Simulation } from "../sim/simulation";
 import type { GfxSettings } from "./gfxSettings";
+import type { GroundUniforms } from "./groundTextures";
 import type { WaterUniforms } from "./water";
 
 /** Shared handles passed to every render module builder. */
@@ -13,6 +14,8 @@ export interface RenderCtx {
   uTime: { value: number };
   /** Water-volume uniforms shared by every material (see applyWater). */
   water: WaterUniforms;
+  /** Painted ground textures; absent where there is no GPU to paint them. */
+  ground?: GroundUniforms;
   /** Fresh deterministic RNG per call, derived from the world seed and a per-builder salt: rebuilds give the same layout. */
   rng: (salt: number) => () => number;
 }

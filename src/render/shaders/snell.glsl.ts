@@ -34,7 +34,6 @@ uniform float uTime;
 uniform vec3 uSky;
 uniform vec3 uSkyEdge;
 uniform vec3 uAirZenith;
-uniform vec3 uAirHorizon;
 uniform vec3 uSunDir;
 uniform float uWaterLight;
 uniform sampler2D uNoise;

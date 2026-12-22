@@ -5,6 +5,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import type { RenderCtx } from "./ctx";
+import { ditherTexture } from "./dither";
 import type { GfxQuality } from "./gfxSettings";
 import { gradeFragment, gradeVertex } from "./shaders/grade.glsl";
 import { volumeFragment } from "./shaders/volume.glsl";
@@ -37,6 +38,7 @@ export function toneFor(style: RenderCtx["gfx"]["style"]): { mapping: THREE.Tone
 /** Realistic look: a pass over the scene's colour and depth for sunbeams, and on Ultra contact shade (see volume.glsl). */
 class VolumePass extends ShaderPass {
   private readonly noise: THREE.Texture;
+  private readonly grain = ditherTexture();
   constructor(private readonly ctx: RenderCtx) {
     const noise = noiseTexture(ctx.rng(4343));
     const w = ctx.water;
@@ -46,6 +48,7 @@ class VolumePass extends ShaderPass {
           tDiffuse: { value: null },
           tDepth: { value: null },
           uNoise: { value: noise },
+          uGrain: { value: null },
           uInvProj: { value: ctx.camera.projectionMatrixInverse },
           uCamWorld: { value: ctx.camera.matrixWorld },
           uCam: { value: ctx.camera.position },
@@ -65,6 +68,7 @@ class VolumePass extends ShaderPass {
       }),
     );
     this.noise = noise;
+    this.uniforms.uGrain!.value = this.grain;
   }
   override render(r: THREE.WebGLRenderer, write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget, dt: number, mask: boolean): void {
     this.uniforms.tDepth!.value = read.depthTexture;
@@ -74,6 +78,7 @@ class VolumePass extends ShaderPass {
   }
   override dispose(): void {
     this.noise.dispose();
+    this.grain.dispose();
     this.material.dispose();
     super.dispose();
   }
@@ -117,7 +122,7 @@ export function buildPost(ctx: RenderCtx): PostChain {
   return {
     sceneTarget: target,
     render(dt, underwater) {
-      grade.uniforms.uWarp!.value = underwater ? 0.0015 : 0;
+      grade.uniforms.uWarp!.value = underwater ? 0.0005 : 0;
       composer.render(dt);
     },
     resize(w, h, pixelRatio) {

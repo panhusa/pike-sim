@@ -48,21 +48,21 @@ const DEFAULT_SHADE: [number, number, number, number] = [0.22, 0.42, 0.58, 0.86]
 export const SKINS: Record<FishSpecies, SkinSpec> = {
   ...EURO_SKINS,
   pike: {
-    back: "#26341a",
-    flank: "#5f6f33",
-    belly: "#e6dfc3",
-    fins: ["#7d5c33", "#7d5c33", "#86582f", "#7a5a34", "#8a7a4a", "#8a6a3c"],
+    back: "#3a3620",
+    flank: "#857a40",
+    belly: "#f0e8d2",
+    fins: ["#84683c", "#84683c", "#946238", "#86663a", "#a08a58", "#9a7a48"],
     iris: "#d9b744",
     pattern: "spots",
-    patternColor: "#d8d08c",
+    patternColor: "#ece3ae",
     patternCount: 60,
     scalesAlong: 120,
     scalesAround: 30,
-    scaleContrast: 0.35,
-    metal: 0.08,
-    rough: 0.36,
+    scaleContrast: 0.6,
+    metal: 0.05,
+    rough: 0.46,
     lateralSag: 0,
-    sheen: 0.18,
+    sheen: 0.1,
   },
   perch: {
     back: "#2f4220",
@@ -237,23 +237,30 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
   const pattern =
     spec.pattern === "spots"
       ? `
-    // Pike: horizontal rows of pale, bean-shaped spots on the olive flank (denser and rounder toward the tail).
-    vec2 sq = vec2(along / 0.042, around * 9.0);
+    // golden low on the flank, darker cloudy bars leaning over the back
+    c *= mix(vec3(1.0), vec3(1.3, 1.16, 0.85), smoothstep(0.24, 0.36, around) * (1.0 - smoothstep(0.42, 0.6, around)));
+    c *= 1.0 - 0.3 * smoothstep(0.45, 0.65, fishFbm(vec2(along * 16.0 + around * 3.0, around * 2.5 + vFishSide * 9.0))) * smoothstep(0.35, 0.6, around);
+    // Pike: loose rows of pale, bean-shaped spots of every size (denser and rounder toward the tail).
+    vec2 sq = vec2(along / 0.036 + 0.7 * fishNoise(vec2(around * 9.0, vFishSide * 5.0)), around * 10.5 + 0.7 * fishNoise(vec2(along * 14.0, vFishSide * 3.0)));
     float srow = floor(sq.y);
     sq.x += 0.5 * mod(srow, 2.0);
     vec2 scell = floor(sq);
     vec2 sfc = fract(sq) - 0.5;
     float sd2 = vFishSide >= 0.0 ? 1.0 : -1.0;
-    vec2 sj = (vec2(fishHash(scell + sd2 * 3.1), fishHash(scell * 1.3 + sd2 * 7.7)) - 0.5) * 0.35;
-    float present = step(0.3, fishHash(scell + 11.0 + sd2));
+    vec2 sj = (vec2(fishHash(scell + sd2 * 3.1), fishHash(scell * 1.3 + sd2 * 7.7)) - 0.5) * 0.44;
+    float ssize = mix(0.13, 0.29, fishHash(scell + 23.0 + sd2 * 5.0));
+    float present = step(0.24, fishHash(scell + 11.0 + sd2));
     vec2 se = (sfc - sj) * vec2(1.0 + 0.3 * along, 1.25 + 0.3 * along);
     float sdist = length(se);
     float spotPx = max(fwidth(sq.x), fwidth(sq.y));
     float saa = fwidth(sdist) * 1.2 + 0.01;
     float smask = smoothstep(${f(a.gillT - 0.02)}, ${f(a.gillT + 0.05)}, along) * (1.0 - smoothstep(0.86, 0.9, along)) * smoothstep(0.3, 0.42, around) * (1.0 - smoothstep(0.86, 0.96, around));
-    float spot = (1.0 - smoothstep(0.26 - saa, 0.26 + saa, sdist)) * present * smask;
+    float spot = (1.0 - smoothstep(ssize - saa - 0.03, ssize + saa, sdist)) * present * smask;
     spot = mix(spot, 0.22 * smask, smoothstep(0.4, 0.9, spotPx));
-    c = mix(c, ${vec3(spec.patternColor)} * (0.85 + 0.25 * fishNoise(sq * 3.0)), spot * 0.85);`
+    c = mix(c, ${vec3(spec.patternColor)} * (0.85 + 0.25 * fishNoise(sq * 3.0)), spot * 0.9);
+    // the head: broken pale stripes behind the eye and along the cheek
+    float hs = sin(around * 34.0 + 5.0 * fishFbm(vec2(along * 22.0, around * 5.0 + vFishSide * 2.0)));
+    c = mix(c, ${vec3(spec.patternColor)} * 0.85, smoothstep(0.62, 0.85, hs) * smoothstep(0.05, 0.12, along) * (1.0 - smoothstep(${f(a.gillT - 0.03)}, ${f(a.gillT)}, along)) * smoothstep(0.24, 0.36, around) * (1.0 - smoothstep(0.62, 0.76, around)) * 0.55);`
       : spec.pattern === "bars"
         ? `
     // Perch: dark wedge bars, wide on the back, tapering to points below mid-flank, leaning forward.
@@ -324,8 +331,9 @@ export function fishColorChunk(spec: SkinSpec, tint = 1, species: FishSpecies = 
     species === "pike"
       ? `
       // pike fins: dark irregular blotches between the rays
-      float bl = fishNoise(vec2(along * 9.0, around * 6.0) + vFishFin * 7.0);
-      fc0 *= 1.0 - 0.55 * smoothstep(0.55, 0.7, bl);`
+      float bl = fishFbm(vec2(along * 9.0, around * 4.5) + vFishFin * 7.0);
+      fc0 *= 1.0 - 0.36 * smoothstep(0.4, 0.72, bl);
+      fc0 = mix(fc0, ${vec3(spec.patternColor)} * 0.6, 0.2 * smoothstep(0.6, 0.35, bl) * ray);`
       : "";
   return /* glsl */ `
 {

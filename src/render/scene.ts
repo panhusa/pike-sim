@@ -10,6 +10,7 @@ import { buildExtras } from "./extras";
 import { buildFish } from "./fish";
 import { HatchBurst } from "./hatch";
 import { DEFAULT_GFX, warmMayContinue, warmTargets, usesPost, type GfxSettings } from "./gfxSettings";
+import { groundUniforms, paintGround } from "./groundTextures";
 import { buildParticles } from "./particles";
 import { buildPlants } from "./plants";
 import { buildTerrain } from "./terrain";
@@ -37,7 +38,7 @@ export class PikeScene {
   private ctx: RenderCtx;
   readonly rig: CameraRig;
   private sunlight = new THREE.DirectionalLight(0xffffff, 1.5);
-  private ambient = new THREE.HemisphereLight(0xa5d6cf, 0x33402a, 0.9);
+  private ambient = new THREE.HemisphereLight(0xb4d8cf, 0x8c8264, 0.9); // from below: daylight thrown back by the sand
   private sunDir = new THREE.Vector3();
   private sunSide = new THREE.Vector3();
   private sunUp = new THREE.Vector3();
@@ -53,6 +54,7 @@ export class PikeScene {
   private shadowsOn = true;
   private post: PostChain | null = null;
   private parts: Part[];
+  private groundPaint: Part;
   private gfx: GfxSettings;
   /** set by dispose(); a late prewarm stage then does nothing */
   private disposed = false;
@@ -77,6 +79,8 @@ export class PikeScene {
     sh.radius = 2.5;
     sh.intensity = 0.85;
     this.ctx = { scene: this.scene, camera: this.camera, renderer: this.renderer, sim, gfx, uTime: { value: 0 }, water: createWaterUniforms(sim.world.maxDepth), rng: (salt) => seededRng(sim.seed * 2654435761 + salt) };
+    this.ctx.ground = groundUniforms();
+    this.groundPaint = paintGround(this.renderer, this.ctx.ground, gfx.quality);
     this.rig = new CameraRig(this.camera);
     setOutlinesVisible(this.camera, gfx.style === "stylised");
     this.applyLook();
@@ -221,7 +225,7 @@ export class PikeScene {
     window.removeEventListener("resize", this.onResize);
     this.hatch.dispose();
     try {
-      for (const p of [...this.parts, ...(this.post ? [this.post] : [])]) {
+      for (const p of [...this.parts, this.groundPaint, ...(this.post ? [this.post] : [])]) {
         try {
           p.dispose();
         } catch (e) {

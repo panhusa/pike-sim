@@ -78,11 +78,45 @@ export function inAirWedge(dx: number, dz: number, a: AirView, near: number): bo
 /** Within this many camera heights (plus the instance reach) everything is kept in the air: the view looks down there. */
 const AIR_NEAR_HEIGHTS = 3;
 
+/** A coarser model for the instances past `fromM` (m from the camera, on the ground plane). It shares the material, so no new shader; one more draw call. */
+export interface FarModel {
+  mesh: THREE.InstancedMesh;
+  fromM: number;
+}
+
+/** One mesh being filled with the instances it draws. */
+class Pack {
+  private k = 0;
+  constructor(readonly mesh: THREE.InstancedMesh) {}
+
+  start(): void {
+    this.k = 0;
+  }
+  /** always copy: the buffers still hold the previous pack, so slot k is not instance k */
+  add(mats: Float32Array, cols: Float32Array | null, i: number): void {
+    (this.mesh.instanceMatrix.array as Float32Array).set(mats.subarray(i * 16, i * 16 + 16), this.k * 16);
+    if (cols && this.mesh.instanceColor) (this.mesh.instanceColor.array as Float32Array).set(cols.subarray(i * 3, i * 3 + 3), this.k * 3);
+    this.k++;
+  }
+  finish(): void {
+    const m = this.mesh;
+    m.count = this.k;
+    m.instanceMatrix.clearUpdateRanges();
+    m.instanceMatrix.addUpdateRange(0, this.k * 16);
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) {
+      m.instanceColor.clearUpdateRanges();
+      m.instanceColor.addUpdateRange(0, this.k * 3);
+      m.instanceColor.needsUpdate = true;
+    }
+  }
+}
+
 /**
  * Keeps only the instances of an InstancedMesh whose base lies within the cull radius (plus `margin`, the
  * instance's own reach) of the camera, measured on the ground plane (never more than the true distance).
  * The full set is snapshotted at construction; kept instances are packed to the front and `count` is cut.
- * The material and draw call stay the same, so no shader changes and no extra draw calls.
+ * With a `far` model the ones past its distance are drawn by that mesh instead.
  */
 export class InstanceCull {
   private readonly mats: Float32Array;
@@ -92,6 +126,9 @@ export class InstanceCull {
   /** world height of each instance's highest point (from the geometry's bounding box) */
   private readonly tops: Float32Array;
   private readonly total: number;
+  private readonly near: Pack;
+  private readonly far: Pack | null;
+  private readonly fromM: number;
   private last: CullView | null = null;
 
   /**
@@ -102,10 +139,18 @@ export class InstanceCull {
     readonly mesh: THREE.InstancedMesh,
     private readonly margin: number,
     private readonly airThinM = Infinity,
+    far?: FarModel,
   ) {
     const n = (this.total = mesh.count);
     this.mats = mesh.instanceMatrix.array.slice(0, n * 16) as Float32Array;
     this.cols = mesh.instanceColor ? (mesh.instanceColor.array.slice(0, n * 3) as Float32Array) : null;
+    this.near = new Pack(mesh);
+    this.far = far ? new Pack(far.mesh) : null;
+    this.fromM = far?.fromM ?? Infinity;
+    if (far) {
+      far.mesh.count = 0;
+      if (this.cols && !far.mesh.instanceColor) far.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(far.mesh.instanceMatrix.count * 3), 3);
+    }
     this.xs = new Float32Array(n);
     this.zs = new Float32Array(n);
     this.tops = new Float32Array(n);
@@ -125,55 +170,36 @@ export class InstanceCull {
     return this.total;
   }
 
+  /** Whether instance i, (dx, dz) from the camera, can be seen at all from `v`. */
+  private kept(i: number, dx: number, dz: number, v: CullView): boolean {
+    if (v.radius !== Infinity) {
+      const r = v.radius + this.margin + CULL_STEP;
+      return dx * dx + dz * dz <= r * r;
+    }
+    if (!v.air) return true;
+    // in the air: drop what the water swallows on the way to the camera, and what is behind the camera
+    const a = v.air;
+    const camY = a.y + AIR_RISE_STEP;
+    const horiz = Math.max(0, Math.hypot(dx, dz) - this.margin - CULL_STEP);
+    if (i & 1 && horiz > this.airThinM) return false;
+    return seenFromAir(horiz, -this.tops[i]!, camY, a.waterRadius + CULL_STEP) && inAirWedge(dx, dz, a, AIR_NEAR_HEIGHTS * camY + this.margin + CULL_STEP);
+  }
+
   update(v: CullView): void {
     if (!needsRepack(this.last, v)) return;
     this.last = { ...v };
-    const m = this.mesh;
-    const dst = m.instanceMatrix.array as Float32Array;
-    const dcol = m.instanceColor ? (m.instanceColor.array as Float32Array) : null;
-    let k = 0;
-    if (v.radius === Infinity && v.air) {
-      // in the air: drop what the water swallows on the way to the camera, and what is behind the camera
-      const a = v.air;
-      const camY = a.y + AIR_RISE_STEP;
-      const R = a.waterRadius + CULL_STEP;
-      const near = AIR_NEAR_HEIGHTS * camY + this.margin + CULL_STEP;
-      for (let i = 0; i < this.total; i++) {
-        const dx = this.xs[i]! - v.x;
-        const dz = this.zs[i]! - v.z;
-        const horiz = Math.max(0, Math.hypot(dx, dz) - this.margin - CULL_STEP);
-        if (i & 1 && horiz > this.airThinM) continue;
-        if (!seenFromAir(horiz, -this.tops[i]!, camY, R) || !inAirWedge(dx, dz, a, near)) continue;
-        dst.set(this.mats.subarray(i * 16, i * 16 + 16), k * 16);
-        if (dcol && this.cols) dcol.set(this.cols.subarray(i * 3, i * 3 + 3), k * 3);
-        k++;
-      }
-    } else if (v.radius === Infinity) {
-      dst.set(this.mats);
-      if (dcol && this.cols) dcol.set(this.cols);
-      k = this.total;
-    } else {
-      const r = v.radius + this.margin + CULL_STEP;
-      const r2 = r * r;
-      for (let i = 0; i < this.total; i++) {
-        const dx = this.xs[i]! - v.x;
-        const dz = this.zs[i]! - v.z;
-        if (dx * dx + dz * dz > r2) continue;
-        // always copy: dst still holds the previous pack, so slot k is not instance k
-        dst.set(this.mats.subarray(i * 16, i * 16 + 16), k * 16);
-        if (dcol && this.cols) dcol.set(this.cols.subarray(i * 3, i * 3 + 3), k * 3);
-        k++;
-      }
+    const { near, far } = this;
+    const from2 = this.fromM * this.fromM;
+    near.start();
+    far?.start();
+    for (let i = 0; i < this.total; i++) {
+      const dx = this.xs[i]! - v.x;
+      const dz = this.zs[i]! - v.z;
+      if (!this.kept(i, dx, dz, v)) continue;
+      (far && dx * dx + dz * dz > from2 ? far : near).add(this.mats, this.cols, i);
     }
-    m.count = k;
-    m.instanceMatrix.clearUpdateRanges();
-    m.instanceMatrix.addUpdateRange(0, k * 16);
-    m.instanceMatrix.needsUpdate = true;
-    if (m.instanceColor) {
-      m.instanceColor.clearUpdateRanges();
-      m.instanceColor.addUpdateRange(0, k * 3);
-      m.instanceColor.needsUpdate = true;
-    }
+    near.finish();
+    far?.finish();
   }
 }
 

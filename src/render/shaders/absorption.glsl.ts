@@ -1,5 +1,8 @@
 /** Water-volume absorption shared by every lit material (via applyWater) and the surface shader. */
 
+/** How fast things pale into the air, seen from a leap (per metre). */
+export const AIR_HAZE = "0.0022";
+
 /** Vertex declarations: world position for the fragment-side absorption. */
 export const absorptionVertexPars = /* glsl */ `
 varying vec3 vWaterWorld;`;
@@ -22,6 +25,10 @@ uniform float uWaterMaxDepth;
 uniform float uWaterBands;
 uniform float uToon;
 uniform vec3 uSunColor;
+#ifndef PIKE_AIR
+#define PIKE_AIR
+uniform vec3 uAirHorizon;
+#endif
 #ifndef PIKE_SUN
 #define PIKE_SUN
 uniform vec3 uWaterSun; // toward the sun as refracted into the water; its length is the daylight 0..1
@@ -56,14 +63,18 @@ float underwaterShare(vec3 wp) {
   return max(-a, -b) / max(abs(a - b), 1e-4);
 }
 
+// Far things pale into the air: the same haze as on the shore (AIR_HAZE).
+vec3 airHaze(vec3 col, float way) { return mix(uAirHorizon, col, exp(-way * ${AIR_HAZE})); }
+
 vec3 waterVolume(vec3 col, vec3 albedo, vec3 wp) {
   float share = underwaterShare(wp);
-  if (share <= 0.0) return col; // in the air, seen from the air
+  if (share <= 0.0) return airHaze(col, length(wp - cameraPosition)); // in the air, seen from the air
   col *= exp(-max(0.0, -wp.y) * uWaterDensity * 0.18 * vec3(2.0, 0.75, 1.0));
   col = max(col, albedo * uWaterFloor * vec3(0.85, 0.95, 1.15));
   // red goes first, green last
   vec3 f = 1.0 - exp(-uWaterDensity * length(wp - cameraPosition) * share * vec3(1.35, 1.0, 1.08));
-  return mix(col, waterRayTint(wp), f);
+  col = mix(col, waterRayTint(wp), f);
+  return share < 1.0 && cameraPosition.y > 0.0 ? airHaze(col, length(wp - cameraPosition) * (1.0 - share)) : col;
 }`;
 
 /** Fragment body; runs after <opaque_fragment>, before tone mapping (linear space). */

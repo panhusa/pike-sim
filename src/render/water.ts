@@ -138,7 +138,7 @@ export function causticStrength(depthM: number, light: number): number {
   return dayness(light) * Math.exp(-Math.max(0, depthM) * 0.34);
 }
 
-const CAUSTIC_KEY = "|caustic2";
+const CAUSTIC_KEY = "|caustic3";
 
 /** Adds animated caustics to a lit material. Chains earlier onBeforeCompile; apply BEFORE applyWater. */
 export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
@@ -159,7 +159,7 @@ export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
   mat.customProgramCacheKey = () => baseKey + CAUSTIC_KEY;
 }
 
-const WATER_KEY = "|water2";
+const WATER_KEY = "|water3";
 
 /** Adds water-volume absorption to a built-in material. Chains any earlier onBeforeCompile (sway, tail wag). */
 export function applyWater(mat: THREE.Material, ctx: RenderCtx): void {

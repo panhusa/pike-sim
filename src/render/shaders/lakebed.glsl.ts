@@ -1,106 +1,132 @@
-import { noiseGlsl } from "./noise.glsl";
-
-/** Lakebed detail: sand ripples in the shallows, gravel patches, algae, dark silt and leaf crumbs, all with relief. */
+/** Lakebed, stones and sunken wood, from the painted ground textures (groundTextures.ts): colour, relief and shade in the gaps. */
 
 export const lakebedVertexPars = /* glsl */ `
-varying vec3 vBedWorld;`;
+attribute vec4 aMix;
+attribute vec2 aGround;
+varying vec4 vMix;
+varying vec2 vGround;`;
 
 export const lakebedVertex = /* glsl */ `
-vBedWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`;
+vMix = aMix;
+vGround = aGround;`;
 
-/** Shared by the bed, stones and logs: relief from a height value (metres) through screen derivatives. */
-export const reliefGlsl = /* glsl */ `
-vec3 reliefNormal(vec3 viewPos, vec3 n, float h) {
-  vec3 sx = dFdx(viewPos), sy = dFdy(viewPos);
-  vec3 r1 = cross(sy, n), r2 = cross(n, sx);
-  float det = dot(sx, r1);
-  vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
-  // a cliff between two pixels is not a slope: cap the tilt, or stone rims turn into black pixels
-  float steep = length(g), most = abs(det) * 0.9;
-  if (steep > most) g *= most / steep;
-  return normalize(abs(det) * n - g + n * 1e-12);
+const groundPars = /* glsl */ `
+uniform sampler2DArray uGroundColor;
+uniform sampler2DArray uGroundRelief;
+struct Ground { vec3 col; float h; vec2 slope; float open; };
+// One layer at plane coordinates p (m), turned so that the layers' grids never line up. Slope is dh/dp.
+Ground groundAt(vec2 p, vec2 dx, vec2 dy, float layer, float tile, float turn) {
+  mat2 R = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) / tile;
+  vec3 at = vec3(R * p, layer);
+  vec4 c = textureGrad(uGroundColor, at, R * dx, R * dy);
+  vec3 r = textureGrad(uGroundRelief, at, R * dx, R * dy).xyz;
+  return Ground(c.rgb * c.rgb, c.a, ((r.xy - 0.50196) * 4.0) * (R * tile), r.z);
+}
+// b lies over a where its share m is large; the higher surface wins along the border, so stones stick out of silt.
+Ground groundOver(Ground a, Ground b, float m) {
+  float w = clamp((b.h - a.h + m * 2.5 - 1.25) * 3.0 + 0.5, 0.0, 1.0);
+  return Ground(mix(a.col, b.col, w), mix(a.h, b.h, w), mix(a.slope, b.slope, w), mix(a.open, b.open, w));
 }`;
 
-export const lakebedFragmentPars = /* glsl */ `
-varying vec3 vBedWorld;
-${noiseGlsl}
-${reliefGlsl}
-float gBedH; // relief in metres
-// Pebbles: nearest of the jittered cell points. x = height 0..1 of the pebble dome, y = its random id.
-vec2 bedPebble(vec2 p) {
-  vec2 c = floor(p);
-  float best = 9.0, id = 0.0;
-  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-    vec2 k = c + vec2(float(i), float(j));
-    float h = nzHash(k), h2 = nzHash(k + 37.7);
-    vec2 d = p - k - 0.2 - 0.6 * vec2(h, h2);
-    d = mat2(0.8, 0.6, -0.6, 0.8) * d * vec2(1.0, 1.0 + 0.7 * h2);
-    float r = length(d) / (0.3 + 0.22 * h);
-    if (r < best) { best = r; id = h2; }
-  }
-  return vec2(sqrt(max(0.0, 1.0 - best * best)), id);
-}`;
+export const lakebedFragmentPars = /* glsl */ `${groundPars}
+varying vec4 vMix; // gravel, silt, algae, tone
+varying vec2 vGround; // place in the textures (m), see groundCoords
+vec2 gBedSlope;`;
 
-/** After <color_fragment>: on top of the vertex colour. */
+/** After <color_fragment>. */
 export const lakebedColor = /* glsl */ `
 {
-  vec2 bp = vBedWorld.xz;
-  float bedPx = max(fwidth(bp.x), fwidth(bp.y));      // metres per pixel: detail smaller than this fades out
-  float depthHere = max(0.0, -vBedWorld.y);
-  float broad = nzFbm(bp * 0.23);
-  float mid = nzFbm(bp * 1.1 + 3.0);
-  float grain = mix(nzValue(bp * 90.0), 0.5, smoothstep(0.004, 0.02, bedPx));
-  vec3 bc = diffuseColor.rgb * (0.72 + 0.6 * broad) * (0.84 + 0.32 * mid) * (0.86 + 0.28 * grain);
-  // ripples: long wandering crests in the sandy shallows
-  float sandy = (1.0 - smoothstep(2.0, 5.0, depthHere)) * smoothstep(0.36, 0.56, broad);
-  float rp = (bp.x * 0.86 + bp.y * 0.5) * 38.0 + mid * 13.0;
-  float rip = pow(0.5 + 0.5 * sin(rp), 1.6) * sandy * (1.0 - smoothstep(0.015, 0.06, bedPx));
-  bc *= 0.88 + 0.24 * rip;
-  // gravel in patches: two sizes, each pebble its own colour, dark gaps between
-  float gravel = smoothstep(0.5, 0.68, nzFbm(bp * 0.42 + 21.0) + (grain - 0.5) * 0.08);
-  float big = 1.0 - smoothstep(0.02, 0.09, bedPx), small = 1.0 - smoothstep(0.008, 0.035, bedPx);
-  vec2 p1 = big > 0.0 ? bedPebble(bp * 8.0) : vec2(0.6, 0.5);
-  vec2 p2 = small > 0.0 ? bedPebble(bp * 21.0 + 5.0) : vec2(0.6, 0.5);
-  float keep1 = step(0.35, p1.y) * big;
-  float ph = mix(p2.x * 0.4, max(p1.x, p2.x * 0.4), keep1);
-  float pid = p1.x * keep1 > p2.x * 0.4 ? p1.y : p2.y;
-  vec3 pc = mix(vec3(0.11, 0.105, 0.09), vec3(0.27, 0.235, 0.17), pid) * mix(vec3(1.0), vec3(1.15, 0.92, 0.75), step(0.82, pid));
-  pc *= (0.4 + 0.7 * smoothstep(0.0, 0.45, ph)) * (0.75 + 0.5 * grain);
-  // silt lies between and over the stones, more in some places
-  float bare = smoothstep(0.08, 0.4, ph * (0.6 + 0.9 * mid));
-  bc = mix(bc, pc, gravel * mix(0.3, 0.9, bare));
-  // algae film, thick where light reaches; black silt pockets lower down
-  float algae = smoothstep(0.5, 0.72, nzFbm(bp * 0.8 + 47.0)) * (1.0 - smoothstep(3.0, 7.0, depthHere));
-  bc = mix(bc, vec3(0.09, 0.15, 0.035) * (0.6 + 0.9 * grain), algae * 0.6);
-  bc = mix(bc, bc * vec3(0.62, 0.59, 0.53), smoothstep(0.56, 0.76, nzFbm(bp * 0.9 + 5.0)));
-  // crumbs of leaves and twigs
-  float crumb = smoothstep(0.86, 0.97, nzValue(bp * vec2(43.0, 27.0) + mid * 6.0)) * (1.0 - smoothstep(0.01, 0.04, bedPx));
-  bc = mix(bc, vec3(0.11, 0.065, 0.028), crumb * 0.7);
-  diffuseColor.rgb = bc;
-  gBedH = mix(rip * 0.012 + mid * 0.05 + grain * 0.0012, ph * 0.03 + mid * 0.05, gravel) + algae * grain * 0.004;
+  vec2 bp = vGround, bx = dFdx(bp), by = dFdy(bp);
+  Ground g = groundAt(bp, bx, by, 0.0, 2.0, 0.35);
+  // the same sand at another size and angle in places: no repeat to be seen from above
+  Ground g2 = groundAt(bp + 7.3, bx, by, 0.0, 3.3, 1.45);
+  float swap = smoothstep(0.42, 0.58, vMix.w);
+  g = Ground(mix(g.col, g2.col, swap), mix(g.h, g2.h, swap), mix(g.slope, g2.slope, swap), mix(g.open, g2.open, swap));
+  if (vMix.y > 0.01) g = groundOver(g, groundAt(bp, bx, by, 2.0, 2.6, 2.1), vMix.y);
+  if (vMix.x > 0.01) g = groundOver(g, groundAt(bp, bx, by, 1.0, 1.7, 0.9), vMix.x);
+  if (vMix.z > 0.01) g = groundOver(g, groundAt(bp, bx, by, 3.0, 1.5, 2.7), vMix.z * 0.92);
+  // close to the eye: grains and threads finer than the tiles hold
+  float px = max(length(bx), length(by));
+  float near = 1.0 - smoothstep(0.0005, 0.0022, px);
+  if (near > 0.0) {
+    Ground f = groundAt(bp, bx, by, vMix.z > 0.6 ? 3.0 : 2.0, 0.31, 1.9);
+    g.col *= mix(1.0, clamp(dot(f.col, vec3(0.4, 0.45, 0.15)) / (vMix.z > 0.6 ? 0.1 : 0.155), 0.55, 1.6), near * 0.75);
+    g.slope += f.slope * 0.35 * near;
+  }
+  diffuseColor.rgb = g.col * (vColor.rgb * 2.0) * (0.78 + 0.44 * vMix.w) * mix(0.35, 1.0, g.open);
+  gBedSlope = g.slope;
 }`;
 
 /** After <normal_fragment_maps>. */
 export const lakebedNormal = /* glsl */ `
-normal = reliefNormal(-vViewPosition, normal, gBedH);`;
+{
+  vec3 wn = inverseTransformDirection(normal, viewMatrix);
+  wn = normalize(wn + vec3(-gBedSlope.x, 0.0, -gBedSlope.y) * 0.9);
+  normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
+}`;
 
-/** Stones and sunken wood: mottled, cracked, with an algae coat on whatever faces up. */
-export const rockFragmentPars = /* glsl */ `
+export const rockVertexPars = /* glsl */ `
 varying vec3 vBedWorld;
-${noiseGlsl}
-${reliefGlsl}
-float gBedH;`;
+varying vec3 vRockN;
+#ifdef ROCK_BARK
+varying vec2 vBarkUv;
+#endif`;
+export const rockVertex = /* glsl */ `
+{
+  vec4 rockWp = vec4(transformed, 1.0);
+  vec3 rockN = objectNormal;
+  #ifdef USE_INSTANCING
+  rockWp = instanceMatrix * rockWp;
+  mat3 rockM = mat3(instanceMatrix);
+  rockN = rockM * (rockN / vec3(dot(rockM[0], rockM[0]), dot(rockM[1], rockM[1]), dot(rockM[2], rockM[2])));
+  #endif
+  vBedWorld = (modelMatrix * rockWp).xyz;
+  vRockN = normalize(mat3(modelMatrix) * rockN);
+  #ifdef ROCK_BARK
+  vBarkUv = uv;
+  #endif
+}`;
+
+/** Stones and logs: weathered stone or bark, moss on whatever faces up, silt settling on it in deep water. */
+export const rockFragmentPars = /* glsl */ `${groundPars}
+varying vec3 vBedWorld;
+varying vec3 vRockN;
+#ifdef ROCK_BARK
+varying vec2 vBarkUv;
+#endif
+vec3 gRockTilt; // what to add to the world normal`;
 export const rockColor = /* glsl */ `
 {
-  vec3 w = vBedWorld;
-  float px = max(length(dFdx(w)), length(dFdy(w)));
-  float fine = 1.0 - smoothstep(0.01, 0.05, px);
-  vec2 q = w.xz * 5.0 + vec2(w.y * 4.1, -w.y * 3.3);
-  float m = nzFbm(q);
-  float g = mix(0.5, nzValue(q * 9.0), fine);
-  diffuseColor.rgb *= (0.6 + 0.8 * m) * (0.82 + 0.36 * g);
-  vec3 up = normalize(cross(dFdx(w), dFdy(w)));
-  float coat = smoothstep(0.35, 0.85, abs(up.y) * 0.7 + m * 0.55) * (1.0 - smoothstep(3.5, 8.0, -w.y));
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.16, 0.04) * (0.55 + 0.9 * g), coat * 0.62);
-  gBedH = m * 0.05 + g * 0.004;
+  vec3 w = vBedWorld, wx = dFdx(w), wy = dFdy(w), n = normalize(vRockN);
+  float h, open;
+  vec3 col;
+  #ifdef ROCK_BARK
+  vec2 ux = dFdx(vBarkUv), uy = dFdy(vBarkUv);
+  Ground b = groundAt(vBarkUv, ux, uy, 5.0, 1.0, 0.0);
+  col = b.col; h = b.h; open = b.open;
+  // the slope along the bark's own axes, turned into the world
+  float det = ux.x * uy.y - ux.y * uy.x;
+  vec3 tu = (wx * uy.y - wy * ux.y) * sign(det), tv = (wy * ux.x - wx * uy.x) * sign(det);
+  gRockTilt = -(normalize(tu + 1e-9) * b.slope.x + normalize(tv + 1e-9) * b.slope.y);
+  #else
+  vec3 k = pow(abs(n), vec3(4.0));
+  k /= k.x + k.y + k.z;
+  Ground gx = groundAt(w.zy, wx.zy, wy.zy, 4.0, 0.9, 0.0), gy = groundAt(w.xz, wx.xz, wy.xz, 4.0, 0.9, 0.0), gz = groundAt(w.xy, wx.xy, wy.xy, 4.0, 0.9, 0.0);
+  col = gx.col * k.x + gy.col * k.y + gz.col * k.z;
+  h = gx.h * k.x + gy.h * k.y + gz.h * k.z;
+  open = gx.open * k.x + gy.open * k.y + gz.open * k.z;
+  gRockTilt = -(k.x * vec3(0.0, gx.slope.y, gx.slope.x) + k.y * vec3(gy.slope.x, 0.0, gy.slope.y) + k.z * vec3(gz.slope.xy, 0.0));
+  #endif
+  col *= diffuseColor.rgb * mix(0.4, 1.0, open);
+  float up = n.y + (h - 0.5) * 0.9;
+  Ground moss = groundAt(w.xz, wx.xz, wy.xz, 3.0, 1.1, 0.6);
+  float mossy = smoothstep(0.2, 0.75, up) * (1.0 - smoothstep(4.0, 8.0, -w.y));
+  float dusty = smoothstep(0.45, 0.95, up) * smoothstep(2.5, 6.0, -w.y);
+  col = mix(col, moss.col * 1.1 * mix(0.4, 1.0, moss.open), mossy * 0.9);
+  col = mix(col, vec3(0.17, 0.142, 0.095) * (0.7 + 0.6 * h), dusty * 0.8);
+  gRockTilt = mix(gRockTilt, -vec3(moss.slope.x, 0.0, moss.slope.y), mossy * 0.8) * (1.0 - 0.6 * dusty);
+  // shade where it meets the bed
+  diffuseColor.rgb = col;
 }`;
+export const rockNormal = /* glsl */ `
+normal = normalize((viewMatrix * vec4(normalize(inverseTransformDirection(normal, viewMatrix) + gRockTilt * 0.8), 0.0)).xyz);`;

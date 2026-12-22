@@ -64,7 +64,7 @@ export function waterEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   const scene = new THREE.Scene();
   const geo = new THREE.SphereGeometry(10, 48, 24);
   const col = new Float32Array(geo.attributes.position!.count * 3);
-  const top = new THREE.Color("#e8fbf2"), sky = new THREE.Color("#7fc2b6"), hor = new THREE.Color("#2f6a62"), low = new THREE.Color("#0a1a17");
+  const top = new THREE.Color("#e8fbf2"), sky = new THREE.Color("#7fc2b6"), hor = new THREE.Color("#2f6a62"), low = new THREE.Color("#57523c"); // the sand below throws light back
   const c = new THREE.Color();
   for (let i = 0; i < geo.attributes.position!.count; i++) {
     const y = geo.attributes.position!.getY(i) / 10;

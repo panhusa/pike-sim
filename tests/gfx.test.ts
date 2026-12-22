@@ -16,7 +16,7 @@ import { shaftCount } from "../src/render/water";
 import { buildShafts, buildWater, createWaterUniforms } from "../src/render/water";
 import { CULL_STEP, GridCull, InstanceCull, cullView, fogCullRadius, inAirWedge, seenFromAir, trianglesOf } from "../src/render/cull";
 import { FISH_LOD_NEAR_M, buildFish, fishLod } from "../src/render/fish";
-import { buildPlants } from "../src/render/plants";
+import { buildPlants, plantModels } from "../src/render/plants";
 import { buildTerrain } from "../src/render/terrain";
 import { buildExtras } from "../src/render/extras";
 import { buildAbove } from "../src/render/above";
@@ -191,18 +191,18 @@ describe("plants", () => {
     expect(tuftCount("high", 1000)).toBeGreaterThan(tuftCount("low", 1000));
     expect(tuftCount("ultra", 1e9)).toBe(40000);
   });
-  it("nearFade: 0 at <=0.4 m, 1 at >=1.4 m, monotonic", () => {
+  it("nearFade: plants are gone within 0.6 m of the camera, whole from 1.8 m, and never thicken as it nears", () => {
     expect(nearFade(0)).toBe(0);
-    expect(nearFade(0.4)).toBe(0);
-    expect(nearFade(1.4)).toBe(1);
+    expect(nearFade(0.6)).toBe(0);
+    expect(nearFade(1.8)).toBe(1);
     expect(nearFade(5)).toBe(1);
     let prev = -1;
-    for (let d = 0; d <= 1.6; d += 0.01) {
+    for (let d = 0; d <= 2; d += 0.01) {
       const f = nearFade(d);
       expect(f).toBeGreaterThanOrEqual(prev);
       prev = f;
     }
-    expect(nearFade(0.9)).toBeCloseTo(0.5, 6);
+    expect(nearFade(1.2)).toBeCloseTo(0.5, 6);
   });
   it("plantCounts: high 40 per reed patch, 24 per weed bed; low is half, rounded", () => {
     const h = plantCounts("high", 140, 90);
@@ -575,6 +575,57 @@ describe("fog culling", () => {
       m.getColorAt(i, col);
       expect(mat.elements[12]).toBe(i);
       expect(col.r).toBeCloseTo(i / 100, 5);
+    }
+  });
+  it("InstanceCull hands instances past fromM to the far model: none lost, none drawn twice, colours follow", () => {
+    const material = new THREE.MeshBasicMaterial();
+    const near = new THREE.InstancedMesh(new THREE.PlaneGeometry(), material, 100);
+    const far = new THREE.InstancedMesh(new THREE.PlaneGeometry(), material, 100);
+    const mat = new THREE.Matrix4();
+    const col = new THREE.Color();
+    for (let i = 0; i < 100; i++) {
+      near.setMatrixAt(i, mat.makeTranslation(i, 0, 0));
+      near.setColorAt(i, col.setRGB(i / 100, 0.25, 0.5));
+    }
+    const c = new InstanceCull(near, 0.5, Infinity, { mesh: far, fromM: 4 });
+    const xs = (m: THREE.InstancedMesh): number[] =>
+      Array.from({ length: m.count }, (_, i) => {
+        m.getMatrixAt(i, mat);
+        m.getColorAt(i, col);
+        expect(col.r).toBeCloseTo(mat.elements[12]! / 100, 5);
+        return mat.elements[12]!;
+      });
+    for (const cx of [50, 20, 21.5, 80]) {
+      c.update({ x: cx, z: 0, radius: 10 });
+      const n = xs(near), f = xs(far);
+      expect(n.length).toBeGreaterThan(5);
+      expect(f.length).toBeGreaterThan(5);
+      for (const x of n) expect(Math.abs(x - cx)).toBeLessThanOrEqual(4);
+      for (const x of f) expect(Math.abs(x - cx)).toBeGreaterThan(4);
+      const all = Array.from({ length: 100 }, (_, x) => x).filter((x) => Math.abs(x - cx) <= 10 + 0.5 + CULL_STEP);
+      expect([...n, ...f].sort((a, b) => a - b)).toEqual(all);
+    }
+    // from the air: the same split
+    c.update({ x: 50, z: 0, radius: Infinity, air: { y: 1, fx: 1, fz: 0, waterRadius: 1000 } });
+    for (const x of xs(near)) expect(Math.abs(x - 50)).toBeLessThanOrEqual(4);
+    expect(xs(far).length).toBeGreaterThan(30);
+    // everything asked for: the full model keeps what is near, the far one the rest
+    c.update({ x: 50, z: 0, radius: Infinity });
+    expect(near.count + far.count).toBe(100);
+  });
+  it("far plants are simpler models of the same height and spread, so the switch does not show", () => {
+    for (const q of ["ultra", "high", "low"] as const) {
+      const models = plantModels(q);
+      for (const kind of ["reed", "weed", "tuft"] as const) {
+        const { near, far } = models[kind];
+        const tris = (g: THREE.BufferGeometry): number => g.index!.count / 3;
+        expect(tris(far) / tris(near), `${q} ${kind}`).toBeLessThanOrEqual(0.6);
+        const a = new THREE.Box3().setFromBufferAttribute(near.attributes.position as THREE.BufferAttribute);
+        const b = new THREE.Box3().setFromBufferAttribute(far.attributes.position as THREE.BufferAttribute);
+        expect(b.max.y, `${q} ${kind} height`).toBeCloseTo(a.max.y, 1);
+        expect((b.max.x - b.min.x) / (a.max.x - a.min.x), `${q} ${kind} width`).toBeGreaterThan(0.8);
+        expect((b.max.x - b.min.x) / (a.max.x - a.min.x), `${q} ${kind} width`).toBeLessThan(1.25);
+      }
     }
   });
   it("GridCull keeps the cells around the camera and all of them for Infinity", () => {

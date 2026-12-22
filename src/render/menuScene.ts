@@ -12,8 +12,11 @@ import { applyFishSkin, waterEnvironment } from "./fish";
 import { addTailWag } from "./fishGeometry";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
 import type { GfxSettings } from "./gfxSettings";
+import { groundMix, groundUniforms, paintGround } from "./groundTextures";
+import { plantMaterial, plantModels, type PlantKind } from "./plants";
 import type { FishSpecies } from "./shaders/fishSkin.glsl";
 import { domeFragment, domeVertex } from "./shaders/snell.glsl";
+import { bedMaterial, rockMaterial, stoneGeometry } from "./terrain";
 import { applyCaustics, applyWater, buildShafts, createWaterUniforms, setWaterLight } from "./water";
 
 /** Screen area (CSS pixels) the animal should fill, nose to tail. */
@@ -37,38 +40,27 @@ const SWAP_S = 0.45;
 const DIST = 1.7; // camera distance (m) on a desktop screen, which the water is tuned for
 const isCrawlerSkin = (skin: string): boolean => skin !== "pike" && isCrawler(defaultParams.prey[skin as PreyKind]);
 
-/** Rolling silt with stones: one displaced grid, coloured per vertex. */
+/** Rolling ground: one displaced grid over the game's ground textures. */
 function buildBed(rng: () => number): THREE.BufferGeometry {
   const n = 90;
   const g = new THREE.PlaneGeometry(14, 14, n, n).rotateX(-Math.PI / 2);
   const pos = g.attributes.position as THREE.BufferAttribute;
-  const col = new Float32Array(pos.count * 3);
+  const col = new Float32Array(pos.count * 3).fill(0.5);
+  const mix = new Float32Array(pos.count * 4), at = new Float32Array(pos.count * 2);
   const waves = Array.from({ length: 9 }, (_, i) => ({ kx: (rng() - 0.5) * 2.2 * (1 + i), kz: (rng() - 0.5) * 2.2 * (1 + i), ph: rng() * 6.28, a: 0.07 / (1 + i) }));
-  const c = new THREE.Color(), silt = new THREE.Color("#8a7f58"), dark = new THREE.Color("#4a452c");
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     let y = 0;
     for (const w of waves) y += Math.sin(x * w.kx + z * w.kz + w.ph) * w.a;
     pos.setY(i, y - 0.02 * z);
-    c.copy(dark).lerp(silt, THREE.MathUtils.clamp(0.5 + y * 4 + (rng() - 0.5) * 0.3, 0, 1));
-    col.set([c.r, c.g, c.b], i * 3);
+    // a few metres hold what a lake spreads over many: patches of each kind, shrunk
+    const k = groundMix(x * 3 + 60, z * 3 + 20, 2.2, 0.06);
+    mix.set([k.gravel, k.silt * 0.6, k.algae * 0.8, k.tone], i * 4);
+    at.set([x, z], i * 2);
   }
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return g;
-}
-
-/** One ribbon leaf, unit height, with a twist; bent and swayed per instance in the vertex shader. */
-function buildLeaf(): THREE.BufferGeometry {
-  const rows = 9;
-  const g = new THREE.PlaneGeometry(1, 1, 2, rows).translate(0, 0.5, 0);
-  const pos = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const v = pos.getY(i);
-    const w = 0.028 * Math.sin(Math.PI * Math.min(1, 0.18 + 0.82 * v)) ** 0.6 * (v > 0.98 ? 0.1 : 1);
-    const a = v * 2.4;
-    pos.setXYZ(i, pos.getX(i) * w * Math.cos(a), v, pos.getX(i) * w * Math.sin(a));
-  }
+  g.setAttribute("aMix", new THREE.BufferAttribute(mix, 4));
+  g.setAttribute("aGround", new THREE.BufferAttribute(at, 2));
   g.computeVertexNormals();
   return g;
 }
@@ -111,66 +103,79 @@ export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, sti
     garbage.push(m);
     return m;
   };
+  const ground = groundUniforms();
+  garbage.push(paintGround(renderer, ground, "low"));
   const bedGeo = buildBed(rng);
-  const bed = new THREE.Mesh(bedGeo, lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })));
+  const bed = new THREE.Mesh(bedGeo, lit(bedMaterial(ground)));
   bed.position.y = BED;
   scene.add(bed);
   garbage.push(bedGeo);
+  const groundY = (x: number, z: number): number => {
+    const n = 90, p = bedGeo.attributes.position as THREE.BufferAttribute;
+    const at = (k: number): number => Math.min(n, Math.max(0, Math.round(((k + 7) / 14) * n)));
+    return BED + p.getY(at(z) * (n + 1) + at(x));
+  };
 
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3(), c = new THREE.Color();
-  // stones half sunk in the silt
-  const stoneGeo = new THREE.SphereGeometry(1, 18, 12);
-  {
-    const p = stoneGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < p.count; i++) {
-      v.fromBufferAttribute(p, i);
-      v.multiplyScalar(1 + 0.13 * Math.sin(v.x * 3.1 + 1) * Math.cos(v.y * 2.7) + 0.08 * Math.sin(v.z * 5.3));
-      p.setXYZ(i, v.x, v.y, v.z);
+  const scatter = (geo: THREE.BufferGeometry, mat: THREE.Material, count: number, place: (i: number) => void): void => {
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    for (let i = 0; i < count; i++) {
+      place(i);
+      mesh.setMatrixAt(i, m4.compose(v, q.setFromEuler(e), sc));
+      mesh.setColorAt(i, c);
     }
-    stoneGeo.computeVertexNormals();
-  }
-  const stones = new THREE.InstancedMesh(stoneGeo, lit(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 })), 90);
-  for (let i = 0; i < stones.count; i++) {
-    const s = 0.018 + 0.11 * rng() ** 4;
-    v.set((rng() - 0.5) * 6, BED - 0.01, -2.4 + rng() * 3.4);
-    m4.compose(v, q.setFromEuler(e.set(rng() * 3, rng() * 6, rng() * 3)), sc.set(s * (1 + rng() * 0.6), s * 0.7, s));
-    stones.setMatrixAt(i, m4);
-    stones.setColorAt(i, c.setHSL(0.11 + rng() * 0.06, 0.12 + rng() * 0.14, 0.16 + rng() * 0.2));
-  }
-  scene.add(stones);
-  garbage.push(stoneGeo, stones);
-
-  // tape grass in clumps behind the animal and at the edges, leaving the middle open
-  const leafGeo = buildLeaf();
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, side: THREE.DoubleSide });
-  leafMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = uTime;
-    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nuniform float uTime;").replace(
-      "#include <begin_vertex>",
-      `#include <begin_vertex>
-      vec3 root = instanceMatrix[3].xyz;
-      float bend = position.y * position.y;
-      transformed.x += bend * (0.16 * sin(uTime * 0.7 + root.x * 1.7 + root.z) + 0.1 * sin(root.x * 37.0));
-      transformed.z += bend * 0.1 * sin(uTime * 0.9 + root.z * 2.3);`,
-    );
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    garbage.push(geo, mesh);
   };
-  leafMat.customProgramCacheKey = () => "menuleaf";
-  const leaves = new THREE.InstancedMesh(leafGeo, lit(leafMat), low ? 200 : 420);
-  const clumps = Array.from({ length: 22 }, () => {
+  // stones half sunk in the ground
+  const stoneMat = lit(rockMaterial(ground));
+  for (const variant of [0, 1, 2])
+    scatter(stoneGeometry(variant, low ? 2 : 3), stoneMat, 26, () => {
+      const s = 0.02 + 0.13 * rng() ** 4;
+      const x = (rng() - 0.5) * 6, z = -2.4 + rng() * 3.2;
+      v.set(x, groundY(x, z) + s * 0.1, z);
+      e.set((rng() - 0.5) * 0.5, rng() * 6.28, (rng() - 0.5) * 0.5);
+      sc.set(s * (1 + rng() * 0.6), s * 0.8, s);
+      const grey = 0.75 + rng() * 0.6;
+      c.setRGB(grey, grey * 0.97, grey * 0.88);
+    });
+
+  // plants in clumps behind the animal and at the edges, leaving the middle open
+  const models = plantModels(low ? "low" : "high");
+  const clumps = Array.from({ length: 24 }, (_, i) => {
     const x = (rng() - 0.5) * 7;
-    return { x, z: Math.abs(x) > 1.9 ? -1.6 + rng() * 1.6 : -3.4 + rng() * 1.6, h: 0.35 + 1.3 * rng() ** 1.6 };
+    return { x, z: Math.abs(x) > 1.9 ? -1.6 + rng() * 1.4 : -3.6 + rng() * 1.4, kind: i % 3 };
   });
-  for (let i = 0; i < leaves.count; i++) {
-    const k = clumps[i % clumps.length]!;
-    const h = k.h * (0.55 + 0.6 * rng());
-    v.set(k.x + (rng() - 0.5) * 0.45, BED - 0.03, k.z + (rng() - 0.5) * 0.35);
-    m4.compose(v, q.setFromEuler(e.set((rng() - 0.5) * 0.2, rng() * 6.28, (rng() - 0.5) * 0.25)), sc.set(1 + rng(), h, 1 + rng()));
-    leaves.setMatrixAt(i, m4);
-    leaves.setColorAt(i, c.setHSL(0.17 + rng() * 0.09, 0.4 + rng() * 0.25, 0.12 + rng() * 0.14));
-  }
-  leaves.frustumCulled = false;
-  scene.add(leaves);
-  garbage.push(leafGeo, leaves);
+  const clump = (kind: number, spread: number): void => {
+    const mine = clumps.filter((k) => k.kind === kind);
+    const k = mine[Math.floor(rng() * mine.length)]!;
+    const x = k.x + (rng() - 0.5) * spread, z = k.z + (rng() - 0.5) * spread;
+    v.set(x, groundY(x, z) - 0.02, z);
+    e.set((rng() - 0.5) * 0.3, rng() * 6.28, (rng() - 0.5) * 0.3);
+  };
+  const plants = (kind: PlantKind): THREE.Material => {
+    const m = plantMaterial(ctx, kind);
+    garbage.push(m);
+    return m;
+  };
+  scatter(models.reed.near, plants("reed"), low ? 40 : 70, () => {
+    clump(0, 0.35);
+    sc.set(0.5 + rng() * 0.6, 1.4 + rng() * 1.3, 1);
+    c.setHSL(0.19 + rng() * 0.05, 0.42, 0.24 + rng() * 0.14);
+  });
+  scatter(models.weed.near, plants("feather"), low ? 34 : 60, () => {
+    clump(1, 0.8);
+    const h = 0.3 + 0.95 * rng() ** 1.3;
+    sc.set(h, h, h);
+    c.setHSL(0.27 + rng() * 0.08, 0.34, 0.24 + rng() * 0.12);
+  });
+  scatter(models.tuft.near, plants("tuft"), low ? 30 : 60, () => {
+    clump(2, 1.3);
+    const h = 0.14 + 0.24 * rng();
+    sc.set(h, h, h);
+    c.setHSL(0.22 + rng() * 0.07, 0.4, 0.2 + rng() * 0.12);
+  });
 
   // drifting specks
   const N = 160;

@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import type { RenderCtx } from "./ctx";
+import { buildShore, haze } from "./shore";
+import { landHeight } from "./terrain";
 import { noiseGlsl } from "./shaders/noise.glsl";
 
 const SKY_R = 380;
@@ -9,7 +11,7 @@ export const landOut = (half: number): number => Math.max(LAND_OUT, half + 150);
 
 /**
  * The world above the water, shown while the camera is in the air (a leap): sky dome with a sun, rolling
- * shore land matching the lake bank, a ring of pines and birches. Splashes (rings and droplets) show
+ * shore land matching the lake bank, trees, bushes and sedge (shore.ts). Splashes (rings and droplets) show
  * wherever a fish breaks the surface, seen from above or below.
  */
 export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; update(timeS: number, dt: number, cameraY: number): void; dispose(): void } {
@@ -59,8 +61,7 @@ export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; 
   air.add(sky);
 
   // ---- land: a ring from the bank outward, same rise as the terrain bank, then hills ----
-  const rng = ctx.rng(4242);
-  const landY = (x: number, z: number): number => w.bankY(x, z) - 0.03;
+  const landY = (x: number, z: number): number => landHeight(w, x, z) - 0.03;
   const landGeo = keep(new THREE.RingGeometry(half - 0.5, landOut(half), 128, 24));
   landGeo.rotateX(-Math.PI / 2);
   const lp = landGeo.attributes.position!;
@@ -80,68 +81,11 @@ export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; 
   landGeo.setAttribute("color", new THREE.BufferAttribute(lc, 3));
   landGeo.computeVertexNormals();
   const landMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+  haze(landMat, ctx);
   air.add(new THREE.Mesh(landGeo, landMat));
 
-  // ---- trees: instanced pines (three cones) and birches (trunk + crown) ----
-  const shoreK = w.size / (w.shape === "river" ? 144 : 90); // more shore on the game-size water, same tree density
-  const pineN = Math.round(220 * Math.max(1, shoreK));
-  const birchN = Math.round(90 * Math.max(1, shoreK));
-  const trunkGeo = keep(new THREE.CylinderGeometry(0.12, 0.2, 1, 6));
-  trunkGeo.translate(0, 0.5, 0);
-  const pineTrunkMat = keep(new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 0.9 }));
-  const birchTrunkMat = keep(new THREE.MeshStandardMaterial({ color: 0xe6e2d6, roughness: 0.8 }));
-  const coneGeo = keep(new THREE.ConeGeometry(1, 1, 8));
-  coneGeo.translate(0, 0.5, 0);
-  const needleMat = keep(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }));
-  const crownGeo = keep(new THREE.IcosahedronGeometry(1, 1));
-  const leafMat = keep(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true }));
-  const pineTrunks = new THREE.InstancedMesh(trunkGeo, pineTrunkMat, pineN);
-  const pineCones = new THREE.InstancedMesh(coneGeo, needleMat, pineN * 3);
-  const birchTrunks = new THREE.InstancedMesh(trunkGeo, birchTrunkMat, birchN);
-  const birchCrowns = new THREE.InstancedMesh(crownGeo, leafMat, birchN);
-  // every tree its own green
-  const tone = ctx.rng(4243);
-  for (let i = 0; i < pineN; i++) {
-    c.setHSL(0.36 + tone() * 0.06, 0.22 + tone() * 0.12, 0.15 + tone() * 0.09);
-    for (let k = 0; k < 3; k++) pineCones.setColorAt(i * 3 + k, c);
-  }
-  for (let i = 0; i < birchN; i++) birchCrowns.setColorAt(i, c.setHSL(0.2 + tone() * 0.07, 0.3 + tone() * 0.15, 0.27 + tone() * 0.12));
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const s = new THREE.Vector3();
-  const p = new THREE.Vector3();
-  const place = (): [number, number, number] => {
-    // dense near the shore, thinning outward; never in the water
-    for (let k = 0; k < 60; k++) {
-      const a = rng() * Math.PI * 2;
-      const d = Math.sqrt(rng()) * (half + 75);
-      const x = Math.cos(a) * d;
-      const z = Math.sin(a) * d;
-      const e = -w.edgeDist(x, z);
-      if (e < 2.5 || e > 75 || rng() > Math.exp(-e / 28)) continue;
-      return [x, landY(x, z) - 0.1, z];
-    }
-    return [0, -50, 0]; // (never in practice) hidden under the lakebed
-  };
-  for (let i = 0; i < pineN; i++) {
-    const [x, y, z] = place();
-    const h = 7 + rng() * 9;
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * 6.28);
-    pineTrunks.setMatrixAt(i, m.compose(p.set(x, y, z), q, s.set(1 + h * 0.03, h * 0.45, 1 + h * 0.03)));
-    for (let k = 0; k < 3; k++) {
-      const r = (h * 0.24) * (1 - k * 0.24);
-      pineCones.setMatrixAt(i * 3 + k, m.compose(p.set(x, y + h * (0.22 + k * 0.22), z), q, s.set(r, h * 0.42, r)));
-    }
-  }
-  for (let i = 0; i < birchN; i++) {
-    const [x, y, z] = place();
-    const h = 6 + rng() * 6;
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * 6.28);
-    birchTrunks.setMatrixAt(i, m.compose(p.set(x, y, z), q, s.set(0.7, h * 0.75, 0.7)));
-    const r = h * 0.28;
-    birchCrowns.setMatrixAt(i, m.compose(p.set(x, y + h * 0.75, z), q, s.set(r, r * 1.3, r)));
-  }
-  air.add(pineTrunks, pineCones, birchTrunks, birchCrowns);
+  const shore = keep(buildShore(ctx));
+  air.add(shore.group);
 
   // ---- splashes: an expanding ring and a burst of droplets where a fish crosses the surface ----
   const SPLASHES = 6;
@@ -193,7 +137,7 @@ export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; 
   const prevY = new Map<number, number>();
 
   return {
-    owns: (o) => o.parent === air || o.parent === splashGroup,
+    owns: (o) => o.parent === air || o.parent === splashGroup || o.parent === shore.group,
     update(timeS, dt, cameraY) {
       air.visible = cameraY > 0;
       sky.position.copy(ctx.camera.position);
@@ -233,7 +177,6 @@ export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; 
     },
     dispose() {
       ctx.scene.remove(air, splashGroup);
-      for (const im of [pineTrunks, pineCones, birchTrunks, birchCrowns]) im.dispose();
       for (const d of own) d.dispose();
     },
   };

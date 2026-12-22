@@ -58,6 +58,7 @@ export const causticFragment = /* glsl */ `
   if (cStr > 0.004 && vCausticWorld.y < 0.0) {
     // follow the refracted sun ray up to the surface point the light came through
     vec2 cAt = vCausticWorld.xz + uWaterSun.xz / max(uWaterSun.y, 0.2) * cDepth;
-    reflectedLight.directDiffuse *= 1.0 + cStr * (causticPattern(cAt, uTime, cDepth) * 2.6 - 0.45);
+    vec3 cGain = 1.0 + cStr * (causticPattern(cAt, uTime, cDepth) * 2.6 - 0.45);
+    reflectedLight.directDiffuse *= cGain / (1.0 + 0.32 * max(cGain - 1.8, 0.0)); // bright, but the sand never burns out
   }
 }`;

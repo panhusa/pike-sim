@@ -6,6 +6,7 @@ export const volumeFragment = /* glsl */ `
 uniform sampler2D tDiffuse;
 uniform sampler2D tDepth;
 uniform sampler2D uNoise;
+uniform sampler2D uGrain;
 uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
 uniform vec3 uCam;
@@ -37,7 +38,7 @@ void main() {
   vec4 col = texture2D(tDiffuse, vUv);
   vec3 vp = viewAt(vUv);
   float dist = length(vp);
-  float dither = texture2D(uNoise, gl_FragCoord.xy / 64.0).r; // one texel a pixel: grain, not a grid
+  float dither = texture2D(uGrain, gl_FragCoord.xy / 64.0).r; // one texel a pixel
 
   if (uContact > 0.0 && dist < 25.0) {
     vec3 n = normalize(cross(dFdx(vp), dFdy(vp)));
