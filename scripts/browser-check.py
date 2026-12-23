@@ -1,5 +1,6 @@
 """Browser check for Pike. Start a server first: npx vite --port 5199 (or npx vite build && npx vite preview --port 5199)
 Run: ~/.playwright-venv/bin/python3 scripts/browser-check.py   (PIKE_URL / PIKE_SHOTS override the server and shot dir)"""
+import math
 import os
 import sys
 from playwright.sync_api import sync_playwright
@@ -312,6 +313,28 @@ with sync_playwright() as pw:
     mp.wait_for_timeout(1500)
     shot(mp, SHOTS + "pike-mobile-playing.png")
     check("6b touch layer visible", mp.is_visible("#touch .touch-layer") and mp.is_visible("#touch .touch-strike"))
+    # 6d the joystick with a real thumb: it lands beside the stick and leans 10 degrees to the right of straight up
+    touch = mctx.new_cdp_session(mp)
+    box = mp.locator(".touch-stick").bounding_box()
+    tx, ty = box["x"] + box["width"] / 2 + 25, box["y"] + box["height"] / 2 - 12
+
+    def lean(deg, secs):
+        """Holds the stick at an angle from straight up; how far the fish turned (deg), and its speed."""
+        mp.evaluate("""() => { const p = __pike.sim.player(); p.pos.x = p.pos.z = 0; p.pos.y = -2; let last = p.yaw; window.__turned = 0; clearInterval(window.__turnT);
+          window.__turnT = setInterval(() => { const y = __pike.sim.player().yaw; window.__turned += Math.atan2(Math.sin(y - last), Math.cos(y - last)); last = y; }, 50); }""")
+        x, y = tx + math.sin(math.radians(deg)) * 60, ty - math.cos(math.radians(deg)) * 60
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": tx, "y": ty}]})
+        for k in range(1, 5):
+            touch.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": tx + (x - tx) * k / 4, "y": ty + (y - ty) * k / 4}]})
+        mp.wait_for_timeout(secs * 1000)
+        got = mp.evaluate("({turned: window.__turned * 180 / Math.PI, speed: __pike.sim.player().speed})")
+        shot(mp, SHOTS + f"pike-mobile-stick{deg}.png")
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        return got
+
+    straight, right = lean(10, 4), lean(80, 4)
+    check("6d a slightly crooked thumb swims straight on", abs(straight["turned"]) < 2 and straight["speed"] > 0.01, str(straight))
+    check("6e the stick to the right turns right", right["turned"] > 20, str(right))
     check("6c mobile no console errors", not merrors, "; ".join(merrors[:3]))
 
     browser.close()

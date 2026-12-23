@@ -12,6 +12,8 @@ const MAX_LEAD = 0.8;
 const STEER_GAIN = 2.2;
 /** A/D or Left/Right arrow turn speed of the wanted heading (rad/s). */
 const KB_TURN_RAD_S = 1.6;
+/** The fastest turn by thumb or tilt (rad/s): small fish can spin twice as fast, and neither the eye nor the camera keeps up. */
+const TOUCH_TURN_MAX = 2.4;
 /** Within this height over the lakebed (m) a dive flattens out, so the pike glides along the bottom instead of ploughing into it. */
 const BOTTOM_ASSIST_M = 0.6;
 /** Keyboard / gamepad pitch: hold to dive or rise (up to this angle), the pike levels out again on release. */
@@ -55,6 +57,8 @@ export interface StepInput {
   controlMode: ControlMode;
   /** the pike's height over the lakebed (m), or null when unknown */
   clearance: number | null;
+  /** how fast this fish can turn (rad/s) */
+  maxTurn?: number;
 }
 
 /**
@@ -143,11 +147,12 @@ export class Steering {
       // joystick: no pitch axis, so the pike levels out (as the desktop mouse does at wantPitch 0)
       const pitchRate = touch.level ? clamp(-pl.pitch * 3, -1, 1) : touch.pitchRate;
       // keep the camera lead (render uses wantYaw/wantPitch) consistent with the touch-driven turn
-      // tilt: the camera leads into the turn; joystick: the stick is camera-relative, so a leading camera would chase itself
+      // tilt: the camera leads into the turn; joystick: it stays right behind, so that up on the stick is up on the screen
       const lead = o.controlMode === "joystick" ? 0 : 1 / 3;
-      this.wantYaw = pl.yaw + touch.yawRate * lead;
+      const yawRate = touch.yawRate * Math.min(1, TOUCH_TURN_MAX / (o.maxTurn ?? TOUCH_TURN_MAX));
+      this.wantYaw = pl.yaw + yawRate * lead;
       this.wantPitch = clamp(pl.pitch + pitchRate * lead, -0.9, 0.9);
-      return { throttle: Math.max(kbThrottle, touch.throttle), yawRate: touch.yawRate, pitchRate, burst };
+      return { throttle: Math.max(kbThrottle, touch.throttle), yawRate, pitchRate, burst };
     }
     if (pl.lockId !== null) {
       // a committed lunge steers the body; the wanted heading turns by the same amount, so the pike does not swing back

@@ -260,7 +260,9 @@ export function buildFish(
     if (crawler) applyShell(mat, ctx, crawlerShell);
     else {
       applySwim(mat, snake);
-      applyFishSkin(mat, ctx, human ? humanSkin : "pike", human ? 1 : RIVAL_TINT, 0);
+      // the fish you steer is lit as clearly as its prey; a rival stays a dark shape
+      if (human) applyFishSkin(mat, ctx, humanSkin, 1, 0.2, PREY_FILL);
+      else applyFishSkin(mat, ctx, "pike", RIVAL_TINT, 0);
     }
     applyCaustics(mat, ctx);
     applyWater(mat, ctx);

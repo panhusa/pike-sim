@@ -107,6 +107,9 @@ export function canStartBurst(s: PikeState, input: PikeInput, dt: number, p: Par
   return input.burst && s.burstTimeLeft <= 0 && s.burstCooldown - dt <= 0 && s.energy > p.pike.exhaustedBelow;
 }
 
+/** The fastest a pike can turn at its present speed, rad/s, when it is not lunging (as stepPike works it out). */
+export const turnRate = (s: PikeState, p: Params): number => p.pike.turnRateRadS / (0.6 + 0.008 * s.lengthCm) / (1 + 0.15 * s.speed);
+
 /**
  * `bioScale` converts real simulation seconds into biological seconds (86400 / dayLengthS in the
  * game, 1 for pure real-time tests). Locomotion and burst costs run on real seconds; resting

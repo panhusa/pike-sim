@@ -56,26 +56,37 @@ export function tiltToRates(beta: number, gamma: number, cal: TiltCal, deadDeg =
   return { yawRate: rate(p.roll - cal.roll0, deadDeg, fullDeg), pitchRate: rate(wrap(p.pitch - cal.pitch0), deadDeg, fullDeg) };
 }
 
-/**
- * Joystick, camera-relative: the stick points where to swim on screen (up = away from the camera,
- * left/right = that way, down = turn around); distance from centre sets speed smoothly. Depth is
- * separate: `vertical` +1 (Rise held) / -1 (Dive held) / 0 aims the nose up, down or level.
- * Yaw convention: increasing yaw turns right, and atan2(z, x) gives a heading.
- */
-export function stickToInput(
-  dx: number,
-  dy: number,
-  pike: { yaw: number; pitch: number },
-  camYaw: number,
-  vertical: -1 | 0 | 1,
-): { yawRate: number; pitchRate: number; throttle: number } {
-  const r = Math.min(1, Math.hypot(dx, dy));
-  const pitchRate = Math.max(-1, Math.min(1, (vertical * 0.6 - pike.pitch) * 3));
-  if (r < STICK_DEAD) return { yawRate: 0, pitchRate, throttle: vertical !== 0 ? 0.35 : 0 }; // rising/diving needs a little way on
-  const want = camYaw + Math.atan2(dx, -dy);
-  const err = Math.atan2(Math.sin(want - pike.yaw), Math.cos(want - pike.yaw));
-  const yawRate = Math.max(-1, Math.min(1, err * 2.5));
-  const speed = 0.15 + 0.85 * ((r - STICK_DEAD) / (1 - STICK_DEAD));
-  return { yawRate, pitchRate, throttle: speed * (Math.abs(err) > 1.8 ? 0.55 : 1) }; // ease off to turn round tightly
-}
 export const STICK_DEAD = 0.12;
+/** A thumb pushed "straight up" is easily 15 degrees off: so much sideways (sine) is still straight ahead. */
+const STICK_STRAIGHT = 0.26;
+
+/**
+ * Joystick: up swims straight on, sideways turns (a little at first, then hard), down turns round; the distance from the
+ * centre sets the speed. The fish keeps the heading it has as soon as the stick is up again: steering towards where the
+ * camera looks instead made every crooked thumb an endless circle, because the camera follows the fish.
+ * Depth is separate: `vertical` +1 (Rise held) / -1 (Dive held) / 0 aims the nose up, down or level.
+ */
+export function stickToInput(dx: number, dy: number, pitch: number, vertical: -1 | 0 | 1): { yawRate: number; pitchRate: number; throttle: number } {
+  const r = Math.min(1, Math.hypot(dx, dy));
+  const pitchRate = Math.max(-1, Math.min(1, (vertical * 0.6 - pitch) * 3));
+  if (r < STICK_DEAD) return { yawRate: 0, pitchRate, throttle: vertical !== 0 ? 0.35 : 0 }; // rising/diving needs a little way on
+  const side = dy > 0 ? r : Math.abs(dx); // pulled back: all the way round, whatever the side
+  const turn = Math.max(0, (side - STICK_STRAIGHT * r) / (1 - STICK_STRAIGHT)) ** 1.5;
+  const speed = 0.15 + 0.85 * ((r - STICK_DEAD) / (1 - STICK_DEAD));
+  return { yawRate: turn && (dx < 0 ? -turn : turn), pitchRate, throttle: speed * (dy > 0.25 * r ? 0.55 : 1) }; // ease off to turn round tightly
+}
+
+interface Point {
+  x: number;
+  y: number;
+}
+/**
+ * The stick stands where the thumb lands (`base` null) and reaches full tilt `R` pixels from there; a thumb that goes on
+ * past the rim pulls it along. Returns where it stands now and which way it leans, 0..1.
+ */
+export function pullStick(base: Point | null, thumb: Point, R: number): { base: Point; x: number; y: number } {
+  if (!base) return { base: thumb, x: 0, y: 0 };
+  const dx = thumb.x - base.x, dy = thumb.y - base.y, d = Math.hypot(dx, dy);
+  if (d <= R) return { base, x: dx / R, y: dy / R };
+  return { base: { x: thumb.x - (dx / d) * R, y: thumb.y - (dy / d) * R }, x: dx / d, y: dy / d };
+}

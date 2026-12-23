@@ -45,9 +45,27 @@ const SPECS: Record<Exclude<CameraMode, "eye">, ModeSpec> = {
 
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 
+/**
+ * On a phone the fish is steered by a stick or by tilting, and "up" must be straight ahead on the screen: these views
+ * then stand right behind it. They look down on it from higher up, or it would be a thin sliver seen from the tail.
+ */
+const PHONE: Partial<Record<CameraMode, { elev: number; upright: number; sideways: number }>> = {
+  chase: { elev: 0.58, upright: 0.78, sideways: 0.62 },
+  close: { elev: 0.42, upright: 0.88, sideways: 0.8 },
+  wide: { elev: 0.75, upright: 0.8, sideways: 0.6 },
+};
+/** Share of the fish's own movement the camera goes along with at once on a phone: a fast fish does not shrink into the distance. */
+const PHONE_CARRY = 0.75;
+/** How fast the view swings round behind a turning fish on a phone (1/s). */
+const PHONE_FOLLOW = 4;
+/** Look-at point ahead of the fish on a phone, body lengths: it stays between the texts above and the buttons below at any speed. */
+const PHONE_LEAD = 0.4;
+
 /** Multi-mode camera: chase (lagging, so the fish moves in frame), close, wide, side, cinematic orbit, pike's eye. */
 export class CameraRig {
   mode: CameraMode = "chase";
+  /** steered by thumb or tilt (see PHONE) */
+  phone = false;
   /** distance multiplier (mouse wheel / pinch) */
   zoom = 1;
   private readonly last = new THREE.Vector3();
@@ -70,15 +88,6 @@ export class CameraRig {
 
   get position(): THREE.Vector3 {
     return this.pos;
-  }
-
-  /**
-   * The heading the joystick treats as "up": the pike's smoothed heading, without the camera's side
-   * angle or orbit. Using the camera's own forward would make a side-on camera turn the pike, the
-   * camera follow, and the pike spiral.
-   */
-  get heading(): number {
-    return this.camYaw;
   }
 
   /** The player's own mesh is hidden in the eye view. */
@@ -114,33 +123,36 @@ export class CameraRig {
       return;
     }
 
+    const s = SPECS[this.mode], held = this.phone ? PHONE[this.mode] : undefined;
     // a crayfish flicking backwards takes the camera along, or it would slip out of the picture
-    if (player.flick && this.init) {
+    if (this.init && (player.flick || held)) {
       this.ride.set(p.x, p.y, p.z).sub(this.last);
-      this.pos.add(this.ride);
-      this.target.add(this.ride);
+      if (this.ride.length() < 1) {
+        const k = player.flick ? 1 : PHONE_CARRY;
+        this.pos.addScaledVector(this.ride, k);
+        this.target.addScaledVector(this.ride, k);
+      }
     }
     this.last.set(p.x, p.y, p.z);
 
-    const s = SPECS[this.mode];
     const wantYaw = player.yaw + (s.freeLook ? look.yaw : 0);
     if (!this.init) this.camYaw = wantYaw;
-    else this.camYaw += wrap(wantYaw - this.camYaw) * (1 - Math.exp(-s.yawFollow * dt));
+    else this.camYaw += wrap(wantYaw - this.camYaw) * (1 - Math.exp(-(held ? Math.max(PHONE_FOLLOW, s.yawFollow) : s.yawFollow) * dt));
     if (this.mode === "cinematic") this.cineAngle += dt * 0.18;
 
-    const portrait = this.cam.aspect < 1 ? s.tall : 1;
+    const portrait = this.cam.aspect < 1, near = portrait ? s.tall : 1;
     // pull back a little during a burst, so the lunge reads as fast and the target stays in frame
     const burst = player.burstTimeLeft > 0 ? 1 : 0;
     this.burstPull += (burst - this.burstPull) * (1 - Math.exp(-(burst ? 5 : 2) * dt));
     // the metre floor shrinks for tiny fish (a 1 cm larva would vanish at 0.6 m); unchanged from 22 cm up
     const small = Math.min(1, L / 0.22);
     const floor = s.minM * Math.max(0.05, small);
-    const dist = Math.max(floor * portrait, s.distBL * L) * this.zoom * portrait * (1 + 0.25 * this.burstPull);
+    const dist = Math.max(floor * near, s.distBL * L) * this.zoom * near * (held ? (portrait ? held.upright : held.sideways) : 1) * (1 + 0.25 * this.burstPull);
     this.lastDist = dist;
-    const angle = s.angle + this.orbit + (this.mode === "cinematic" ? this.cineAngle : 0);
+    const angle = (held ? 0 : s.angle) + this.orbit + (this.mode === "cinematic" ? this.cineAngle : 0);
     const heading = this.camYaw + Math.PI + angle; // direction from fish to camera
     const pitchLook = s.freeLook ? Math.max(-0.9, Math.min(0.9, look.pitch * 0.8 + player.pitch * 0.4)) : 0;
-    const elev = s.elev - pitchLook;
+    const elev = (held?.elev ?? s.elev) - pitchLook;
     const bob = this.mode === "cinematic" ? 0.12 * Math.sin(this.cineAngle * 1.7) : 0;
     this.want.set(
       p.x + Math.cos(heading) * Math.cos(elev + bob) * dist,
@@ -163,7 +175,7 @@ export class CameraRig {
     world.clampXZ(this.pos, 1);
     this.cam.position.copy(this.pos);
     // look ahead of the head in the swimming direction, smoothed: on turns the fish slides off-centre
-    const lead = s.lead * L * Math.min(1.5, 0.4 + player.speed / Math.max(L, 0.05) / 4);
+    const lead = held ? PHONE_LEAD * L : s.lead * L * Math.min(1.5, 0.4 + player.speed / Math.max(L, 0.05) / 4);
     // aim along the body's pitch too, so a dive or climb stays in the middle of the frame
     const cp = Math.cos(player.pitch);
     this.lookAt.set(p.x + fx * cp * lead, p.y + Math.sin(player.pitch) * lead, p.z + fz * cp * lead);

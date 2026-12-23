@@ -5,7 +5,7 @@ import { defaultParams } from "./sim/params";
 import { angleDiff, clamp } from "./sim/math";
 import { continueAsOffspring, lifeSummary, offspringOptions } from "./sim/lifecycle";
 import { MILESTONE_TEXT } from "./sim/milestones";
-import type { PikeInput, PikeState } from "./sim/pike";
+import { turnRate, type PikeInput, type PikeState } from "./sim/pike";
 import { restBlockers, restFor } from "./sim/rest";
 import { parseSave, toSaveFile } from "./sim/save";
 import { Minimap } from "./ui/minimap";
@@ -208,13 +208,6 @@ function mountTouch(permission?: Promise<boolean>): void {
 }
 const motionPermission = (): Promise<boolean> | undefined => (touchOn && controlMode === "tilt" ? requestMotionPermission() : undefined);
 
-/** The pike's attitude and the camera's tracked heading, so the joystick steers relative to the view. */
-function stickContext(): { yaw: number; pitch: number; camYaw: number } | undefined {
-  const pl = sim?.player();
-  if (!pl || !view) return undefined;
-  return { yaw: pl.yaw, pitch: pl.pitch, camYaw: view.rig.heading };
-}
-
 function playerInput(pl: PikeState): PikeInput {
   return (rec.lastInput = playerInputRaw(pl));
 }
@@ -225,7 +218,7 @@ function playerInputRaw(pl: PikeState): PikeInput {
   burstQueued = false;
   if (touchIn) touchIn.burst = false; // edge-triggered: one strike per press, not one per sim step
   const clearance = sim ? pl.pos.y - sim.world.bottomY(pl.pos.x, pl.pos.z) : null;
-  return steer.input(pl, { kbThrottle, burst, touch: touchIn, controlMode, clearance });
+  return steer.input(pl, { kbThrottle, burst, touch: touchIn, controlMode, clearance, maxTurn: sim ? turnRate(pl, sim.paramsFor(pl)) : undefined });
 }
 
 // --- HUD ---
@@ -326,6 +319,7 @@ async function enter(next: Simulation): Promise<boolean> {
       say("Could not start the 3D view. Try again, or reload the page.", 8000);
       return false;
     }
+    v.rig.phone = touchOn;
     v.rig.setMode(loadCameraMode());
     performance.mark("pike:prewarm0");
     try {
@@ -591,7 +585,7 @@ function die(noOffspring = false, persist = true): void {
 // --- main loop ---
 function simulate(s: Simulation, pl: PikeState, frameDt: number): string {
   let blockedText = "";
-  touchIn = touch?.read(stickContext()) ?? null;
+  touchIn = touch?.read(sim?.player()?.pitch) ?? null;
   if (touchIn && !touchIn.rest) restLatch = false;
   if (pad.connected && !pad.rest && !keys.has("KeyR")) restLatch = false;
   const restHeld = keys.has("KeyR") || !!touchIn?.rest || pad.rest;
@@ -723,7 +717,7 @@ function frame(now: number): void {
     const alive = !!sim.player()?.alive;
     if (net?.kind === "guest") {
       // the host simulates; the guest predicts its own pike and smooths the rest
-      touchIn = touch?.read(stickContext()) ?? null;
+      touchIn = touch?.read(sim?.player()?.pitch) ?? null;
       const me = sim.player();
       net.guest.frame(frameDt, me && mode === "playing" ? playerInput(me) : { throttle: 0, yawRate: 0, pitchRate: 0, burst: false });
       net.guest.reportScore(game.points, frameDt);

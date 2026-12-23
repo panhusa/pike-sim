@@ -1,16 +1,11 @@
-import { calibrate, stickToInput, tiltToRates, type TiltCal } from "./tilt";
+import { calibrate, pullStick, stickToInput, tiltToRates, type TiltCal } from "./tilt";
 
 export type ControlMode = "tilt" | "joystick";
 /** `level`: no pitch control (joystick), the caller steers the pike back to level instead. */
 export interface TouchInput { yawRate: number; pitchRate: number; throttle: number; burst: boolean; rest: boolean; level: boolean }
-/** What the joystick needs to turn screen directions into a heading. */
-export interface StickContext {
-  yaw: number;
-  pitch: number;
-  camYaw: number;
-}
 export interface TouchControls {
-  read(ctx?: StickContext): TouchInput;
+  /** `pitch`: how far the fish's nose is up (rad), for the joystick's Rise and Dive */
+  read(pitch?: number): TouchInput;
   setStrikeReady(on: boolean): void;
   recentre(): void;
   dispose(): void;
@@ -18,6 +13,8 @@ export interface TouchControls {
 
 const KEY = "pike.controls.v2"; // v2: joystick became the default (v1 defaulted to tilt)
 const SHORT_PRESS_MS = 250;
+/** The thumb's way from the middle of the stick to full speed, px. */
+const STICK_REACH = 56;
 
 export const isTouchDevice = (): boolean => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
@@ -83,39 +80,41 @@ export function mountTouchControls(
     tilt = { yawRate: 0, pitchRate: 0 };
   };
 
-  // --- joystick state ---
+  // --- joystick: it comes to wherever the thumb lands in the lower left of the screen ---
+  const zone = el("div", "touch-zone");
   const stick = el("div", "touch-stick");
   const knob = el("div", "touch-knob");
   stick.append(knob);
   let stickPointer = -1;
-  let stickVec = { x: 0, y: 0 };
+  const upright = { base: null as { x: number; y: number } | null, x: 0, y: 0 };
+  let lean = upright;
+  let home = { x: 0, y: 0 };
+  const showStick = (): void => {
+    stick.style.transform = lean.base ? `translate(${lean.base.x - home.x}px, ${lean.base.y - home.y}px)` : "";
+    knob.style.transform = `translate(${lean.x * STICK_REACH}px, ${lean.y * STICK_REACH}px)`;
+  };
   const moveStick = (e: PointerEvent): void => {
-    const r = stick.getBoundingClientRect();
-    const R = r.width / 2;
-    let x = (e.clientX - (r.left + R)) / R;
-    let y = (e.clientY - (r.top + R)) / R;
-    const m = Math.hypot(x, y);
-    if (m > 1) {
-      x /= m;
-      y /= m;
-    }
-    stickVec = { x, y };
-    knob.style.transform = `translate(${x * R * 0.6}px, ${y * R * 0.6}px)`;
+    lean = pullStick(lean.base, { x: e.clientX, y: e.clientY }, STICK_REACH);
+    showStick();
   };
-  const endStick = (): void => {
-    stickPointer = -1;
-    stickVec = { x: 0, y: 0 };
-    knob.style.transform = "";
-  };
-  stick.addEventListener("pointerdown", (e) => {
+  zone.addEventListener("pointerdown", (e) => {
+    if (stickPointer >= 0) return; // a second finger does not take it over
     stickPointer = e.pointerId;
-    stick.setPointerCapture?.(e.pointerId);
+    zone.setPointerCapture?.(e.pointerId);
+    const r = stick.getBoundingClientRect(); // at rest: it goes home when the thumb lifts
+    home = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     moveStick(e);
   });
-  stick.addEventListener("pointermove", (e) => {
+  zone.addEventListener("pointermove", (e) => {
     if (e.pointerId === stickPointer) moveStick(e);
   });
-  for (const t of ["pointerup", "pointercancel"] as const) stick.addEventListener(t, (e) => e.pointerId === stickPointer && endStick());
+  const dropStick = (e: PointerEvent): void => {
+    if (e.pointerId !== stickPointer) return;
+    stickPointer = -1;
+    lean = upright;
+    showStick();
+  };
+  for (const t of ["pointerup", "pointercancel"] as const) zone.addEventListener(t, dropStick);
 
   // --- buttons ---
   const hold = (b: HTMLElement, on: (e: PointerEvent) => void, off: () => void): void => {
@@ -161,7 +160,7 @@ export function mountTouchControls(
   pauseBtn.addEventListener("pointerdown", () => opts.onPause());
   const camBtn = el("div", "touch-btn touch-cam", "Cam");
   camBtn.addEventListener("pointerdown", () => opts.onCamera?.());
-  layer.append(swim, strike, rest, recentreBtn, pauseBtn, camBtn, rise, dive, stick);
+  layer.append(zone, swim, strike, rest, recentreBtn, pauseBtn, camBtn, rise, dive, stick);
 
   const applyMode = (): void => {
     layer.classList.toggle("mode-joystick", mode === "joystick");
@@ -196,15 +195,15 @@ export function mountTouchControls(
   root.append(layer);
 
   return {
-    read(ctx?: StickContext): TouchInput {
+    read(pitch?: number): TouchInput {
       let yawRate = 0;
       let pitchRate = 0;
       let throttle = 0;
       if (mode === "tilt") {
         ({ yawRate, pitchRate } = tilt);
         if (swimSince >= 0) throttle = swimLow || performance.now() - swimSince < SHORT_PRESS_MS ? 0.25 : 1;
-      } else if (ctx) ({ yawRate, pitchRate, throttle } = stickToInput(stickVec.x, stickVec.y, ctx, ctx.camYaw, vertical));
-      const out = { yawRate, pitchRate, throttle, burst, rest: restHeld, level: mode === "joystick" && !ctx };
+      } else if (pitch !== undefined) ({ yawRate, pitchRate, throttle } = stickToInput(lean.x, lean.y, pitch, vertical));
+      const out = { yawRate, pitchRate, throttle, burst, rest: restHeld, level: mode === "joystick" && pitch === undefined };
       burst = false;
       return out;
     },
