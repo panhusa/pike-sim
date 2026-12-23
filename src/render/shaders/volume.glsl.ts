@@ -34,14 +34,23 @@ float letIn(vec3 p) {
   return smoothstep(0.62, 1.15, a + b * 0.7);
 }
 
+// A sum gone wrong (NaN or infinity) in one spot would be spread by the glow until the whole screen is black. Read from
+// the bits: a compiler may drop isnan(). Such a spot takes the colour of the water.
+vec3 clean(vec3 c) {
+  uvec3 b = floatBitsToUint(c) & 0x7f800000u;
+  return any(equal(b, uvec3(0x7f800000u))) ? uWaterShallow * 0.6 : clamp(c, 0.0, 200.0);
+}
+
 void main() {
   vec4 col = texture2D(tDiffuse, vUv);
+  col.rgb = clean(col.rgb);
   vec3 vp = viewAt(vUv);
   float dist = length(vp);
   float dither = texture2D(uGrain, gl_FragCoord.xy / 64.0).r; // one texel a pixel
 
   if (uContact > 0.0 && dist < 25.0) {
-    vec3 n = normalize(cross(dFdx(vp), dFdy(vp)));
+    vec3 n = cross(dFdx(vp), dFdy(vp));
+    n /= max(length(n), 1e-9);
     float r = clamp(dist * 0.14, 0.02, 0.45);
     float occ = 0.0;
     for (int i = 0; i < 12; i++) {
@@ -69,5 +78,5 @@ void main() {
     float toSun = max(dot(dir, normalize(uWaterSun)), 0.0);
     col.rgb += mix(vec3(1.0), uSunColor, 0.6) * (uWaterShallow + 0.08) * sum * st * uBeams * length(uWaterSun) * (0.35 + 1.3 * pow(toSun, 3.0));
   }
-  gl_FragColor = col;
+  gl_FragColor = vec4(clean(col.rgb), 1.0);
 }`;

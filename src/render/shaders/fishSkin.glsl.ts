@@ -431,7 +431,7 @@ function colorChunk(spec: SkinSpec, tint: number, species: FishSpecies, table: S
     float pr = length((ep - vec2(0.03, 0.0)) * vec2(ep.x > 0.03 ? 0.82 : 1.0, 1.0));
     float ea = fwidth(r) + 0.02;
     vec3 ic = ${IRIS} * (0.7 + 0.5 * fishNoise(ep * 9.0 + vFishSide * 3.0)) * mix(1.12, 0.45, smoothstep(0.1, 0.85, ep.y));
-    ic *= 1.0 + 0.7 * exp(-pow((pr - 0.52) / 0.05, 2.0)); // a bright line round the pupil
+    ic *= 1.0 + 0.7 * exp(-pow2((pr - 0.52) / 0.05)); // a bright line round the pupil
     vec3 e = mix(ic, vec3(0.012, 0.013, 0.015), 1.0 - smoothstep(0.46 - ea, 0.46 + ea, pr));
     e = mix(e, ${BACK} * 0.35, smoothstep(0.86 - ea, 0.86 + ea, r));
     e = mix(e, mix(vec3(0.01), vec3(0.62, 0.6, 0.45), smoothstep(0.62, 0.72, pr) * (1.0 - smoothstep(0.9, 1.0, r))), young); // all pupil in a thin silver ring
@@ -538,7 +538,7 @@ ${flecks}
     float nd = min(length(vec2(along - ${f(nose)}, (around - ${f(0.5 + 0.5 * Math.min(0.8, a.eye.yFrac + 0.12))}) * ${f(2 * topAt(nose))})), length(vec2(along - ${f(nose + 0.007)}, (around - ${f(0.5 + 0.5 * Math.min(0.84, a.eye.yFrac + 0.16))}) * ${f(2 * topAt(nose))})));
     c *= 1.0 - 0.7 * (1.0 - smoothstep(${f(er * 0.1)}, ${f(er * 0.2)}, nd));
     float de = length(vec2(along - ${f(t0)}, (around - ${f(0.5 + 0.5 * a.eye.yFrac)}) * ${f(2 * topAt(t0))})) / ${f(er)};
-    c *= (1.0 - 0.5 * (1.0 - smoothstep(1.0, 1.45, de))) * (1.0 + 0.28 * exp(-pow((de - 1.6) / 0.22, 2.0)));${pores}
+    c *= (1.0 - 0.5 * (1.0 - smoothstep(1.0, 1.45, de))) * (1.0 + 0.28 * exp(-pow2((de - 1.6) / 0.22)));${pores}
     // mouth: the gape line from the snout back to tEnd, a paler jaw bone above it
     float mY = 0.5 + 0.5 * ${f(a.mouth.yFrac)};
     float wide = smoothstep(0.05, 0.22, vFishGape);
@@ -574,9 +574,9 @@ ${flecks}
       // amber flesh the light goes through, dark pigment cells along the back and in a line through the eye, and inside it the gut and the swim bladder
       float cells = smoothstep(0.6, 0.72, fishNoise(vec2(along * 78.0, around * 13.0 + vFishSide * 9.0)));
       vec3 glass = mix(vec3(0.56, 0.45, 0.25), vec3(0.2, 0.17, 0.09), smoothstep(0.7, 0.95, around)) * (0.85 + 0.3 * fishNoise(vec2(along * 30.0, around * 8.0)));
-      glass *= 1.0 - 0.5 * exp(-pow((around - 0.6) / 0.07, 2.0));
+      glass *= 1.0 - 0.5 * exp(-pow2((around - 0.6) / 0.07));
       glass = mix(glass, vec3(0.05, 0.042, 0.03), cells * (0.7 + 0.25 * smoothstep(0.55, 0.85, around)));
-      float gut = exp(-pow((along - gl - 0.17) / 0.13, 2.0) - pow((around - 0.3) / 0.15, 2.0)), air = exp(-pow((along - gl - 0.1) / 0.06, 2.0) - pow((around - 0.7) / 0.08, 2.0));
+      float gut = exp(-pow2((along - gl - 0.17) / 0.13) - pow2((around - 0.3) / 0.15)), air = exp(-pow2((along - gl - 0.1) / 0.06) - pow2((around - 0.7) / 0.08));
       glass = mix(mix(glass, vec3(0.5, 0.27, 0.08), gut * 0.65), vec3(0.8, 0.86, 0.84), air * 0.6);
       c = mix(c, glass, young * 0.9);
       #ifdef FISH_CLEAR_FINS
@@ -605,7 +605,7 @@ function rimChunk(spec: SkinSpec, rim: number, fill: number, table: SkinTable): 
   return /* glsl */ `
 {
   float fnv = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
-  float fAmt = (${RIM} * pow(fnv, 3.0) + ${f(spec.sheen * 0.25)} * pow(fnv, 2.0)) * (0.25 + 0.75 * uWaterLight);
+  float fAmt = (${RIM} * pow(fnv, 3.0) + ${f(spec.sheen * 0.25)} * pow2(fnv)) * (0.25 + 0.75 * uWaterLight);
   totalEmissiveRadiance += diffuseColor.rgb * ${f(fill)} * uWaterLight;
   // fins are thin: daylight from behind shines through the membrane
   if (vFishPart > 0.5 && vFishPart < 1.5) totalEmissiveRadiance += diffuseColor.rgb * 0.3 * uWaterLight * (0.3 + 0.7 * vFishUV.y);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_KEEP_MS, DEFAULT_GFX, GPU_REFERENCE_MS, autoQuality, checkShaders, initialGfx, slowByChoice, minPixelRatio, pickStart, rememberAuto, loadGfx, saveGfx, warmTargets, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
+import { AUTO_KEEP_MS, DEFAULT_GFX, GPU_REFERENCE_MS, autoQuality, afterReset, checkShaders, initialGfx, slowByChoice, minPixelRatio, pickStart, rememberAuto, loadGfx, saveGfx, warmTargets, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
+import { volumeFragment } from "../src/render/shaders/volume.glsl";
 import { sustainedMs } from "../src/render/gpuTest";
 import { CAMERA_MODES, CameraRig, type CameraMode } from "../src/render/camera";
 import { drawnBedY } from "../src/render/bedGrid";
@@ -654,6 +655,25 @@ describe("slowByChoice", () => {
     expect(slowByChoice(high, 40)).toBe(false);
     expect(slowByChoice(DEFAULT_GFX, 14)).toBe(false); // changed for them
     expect(slowByChoice({ ...high, quality: "low" }, 14)).toBe(false); // nothing lower to pick
+  });
+});
+
+describe("no black screens", () => {
+  it("bad pixels are replaced before the glow can smear them over the picture", () => {
+    const main = volumeFragment.slice(volumeFragment.indexOf("void main()"));
+    expect(main.indexOf("clean(")).toBeGreaterThan(0);
+    expect(main.lastIndexOf("clean(")).toBeGreaterThan(main.lastIndexOf("col.rgb +="));
+  });
+  it("no shader squares with pow(): it is undefined for numbers below zero and gives bad pixels on some cards", () => {
+    const files = import.meta.glob(["../src/render/shaders/*.ts", "../src/render/*.ts"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    expect(Object.keys(files).length).toBeGreaterThan(20);
+    for (const [name, text] of Object.entries(files)) expect(text, name).not.toMatch(/pow\((?!max\()[^;]*?, 2\.0\)/);
+  });
+  it("a driver reset means this quality was too much, unless it was picked by hand", () => {
+    expect(afterReset({ ...DEFAULT_GFX, quality: "ultra" }).quality).toBe("high");
+    expect(afterReset({ ...DEFAULT_GFX, quality: "high" }).quality).toBe("low");
+    expect(afterReset({ ...DEFAULT_GFX, quality: "low" }).quality).toBe("low");
+    expect(afterReset({ ...DEFAULT_GFX, quality: "ultra", qualityChosen: true }).quality).toBe("ultra");
   });
 });
 

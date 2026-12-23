@@ -71,6 +71,8 @@ export class PikeScene {
   private shafts: ReturnType<typeof buildShafts>;
   private shadows: ReturnType<typeof buildShadows>;
   private shadowsOn = true;
+  /** asked for by setPixelRatio(), applied by render() */
+  private nextRatio: number | null = null;
   /** what the next quality change takes out of the scene */
   private replaceable: Set<THREE.Object3D>;
   /** counts settings changes: a later one overtakes a changeGfx() still preparing */
@@ -198,10 +200,12 @@ export class PikeScene {
     this.resize();
   }
 
-  /** Render resolution multiplier (AdaptiveResolution lowers it on slow devices). */
+  /**
+   * Render resolution multiplier (AdaptiveResolution lowers it on slow devices), from the next frame on: resizing wipes
+   * the canvas, and done after drawing it showed as a black flash.
+   */
   setPixelRatio(r: number): void {
-    this.renderer.setPixelRatio(r);
-    this.resize();
+    this.nextRatio = r;
   }
 
   /**
@@ -324,6 +328,7 @@ export class PikeScene {
     this.gfx = this.ctx.gfx = n.ctx.gfx;
     this.applyLook();
     this.renderer.setPixelRatio(pixelRatioFor(this.gfx.quality, window.devicePixelRatio));
+    this.nextRatio = null;
     // moved first, disposed after: a shader both use is then never thrown away and compiled again
     const staging = n.ctx.scene;
     n.ctx.scene = this.scene; // where the parts remove themselves from
@@ -442,6 +447,11 @@ export class PikeScene {
 
   /** Draw the current sim state from the player's pike. `look` is extra camera yaw/pitch offset. */
   render(player: PikeState, timeS: number, env: Environment, dt: number, look: { yaw: number; pitch: number }): void {
+    if (this.nextRatio !== null) {
+      this.renderer.setPixelRatio(this.nextRatio);
+      this.nextRatio = null;
+      this.resize();
+    }
     this.ctx.uTime.value = timeS;
     this.groundPaint.paint(); // before the first frame only
 

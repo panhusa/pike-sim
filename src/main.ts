@@ -1,4 +1,4 @@
-import { autoQuality, initialGfx, loadGfx, minPixelRatio, pickStart, rememberAuto, saveGfx, slowByChoice, type GfxSettings } from "./render/gfxSettings";
+import { afterReset, autoQuality, initialGfx, loadGfx, minPixelRatio, pickStart, rememberAuto, saveGfx, slowByChoice, type GfxSettings } from "./render/gfxSettings";
 import { PikeScene } from "./render/scene";
 import { CAMERA_LABEL, CAMERA_MODES, type CameraMode } from "./render/camera";
 import { defaultParams } from "./sim/params";
@@ -317,7 +317,7 @@ const PER_LIFE_MEASURES = ["pike:scene", "pike:prewarm", "pike:firstRender"];
  * simulating the shared lake for its guests.
  * Resolves true once playing (or on the death screen), false when another enter or a leave replaced it meanwhile.
  */
-async function enter(next: Simulation): Promise<boolean> {
+async function enter(next: Simulation, sameLife = false): Promise<boolean> {
   const token = ++enterToken;
   for (const n of PER_LIFE_MARKS) performance.clearMarks(n);
   for (const n of PER_LIFE_MEASURES) performance.clearMeasures(n);
@@ -376,7 +376,7 @@ async function enter(next: Simulation): Promise<boolean> {
   eventCursor = sim.events.length;
   outcomes = new BurstOutcomes();
   game.authority = net?.kind !== "guest";
-  game.enter(sim);
+  if (!sameLife) game.enter(sim);
   document.body.classList.toggle("online", net !== null);
   lastDay = Math.floor(sim.time / sim.p.environment.dayLengthS);
   (window as unknown as { __pike: unknown }).__pike = { sim, view, player: pl };
@@ -398,6 +398,23 @@ async function enter(next: Simulation): Promise<boolean> {
   rec.event("enter", { settings: { ...sim.settings }, lengthCm: pl.lengthCm, online: net?.kind ?? null });
   return true;
 }
+
+/**
+ * The graphics driver was reset (too much work, a driver update, a laptop switching chips): what was painted on the card
+ * is gone, so the view is built again around the same life.
+ */
+canvas.addEventListener("webglcontextrestored", () => {
+  if (!view) return;
+  const life = sim, was = mode;
+  view.dispose();
+  view = null;
+  if (!life || was === "menu") return; // the next life builds its own
+  const next = afterReset(gfx);
+  if (next.quality !== gfx.quality) rememberAuto(browserStorage(), next.quality, Date.now());
+  gfx = next;
+  rec.event("context-restored");
+  void enter(life, true).then((ok) => ok && was === "paused" && pause());
+});
 
 /** Where a new human pike starts: a larva hatching in a weed bed, or within sight of food. */
 function placeStart(s: Simulation, pl: PikeState): void {

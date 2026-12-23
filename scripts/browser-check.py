@@ -272,6 +272,17 @@ with sync_playwright() as pw:
     page.evaluate("__shotOff()")
     check("3d no console errors after water shots", not errors, "; ".join(errors[:3]))
 
+    # 3e. black screens: a new resolution must not wipe the frame just drawn, and a reset graphics driver must not cost the picture
+    LIT = """(() => { const g = __pike.view.renderer.getContext(), a = new Uint8Array(4); let s = 0; g.bindFramebuffer(g.FRAMEBUFFER, null);
+      for (let i = 1; i < 6; i++) { g.readPixels(g.drawingBufferWidth * i / 6 | 0, g.drawingBufferHeight / 3 | 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, a); s += a[0] + a[1] + a[2]; } return s; })()"""
+    kept = page.evaluate("lit => new Promise(r => requestAnimationFrame(() => { const v = __pike.view, was = v.renderer.getPixelRatio(); v.setPixelRatio(was * 0.8); const now = eval(lit); v.setPixelRatio(was); r(now); }))", LIT)
+    check("3e a new resolution keeps the frame on screen", kept > 0, str(kept))
+    page.evaluate("() => { window.__old = __pike.view; const x = __old.renderer.getContext().getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); }")
+    page.wait_for_function("window.__pike.view && window.__pike.view !== window.__old", timeout=60000)
+    back = page.evaluate("lit => new Promise(r => setTimeout(() => requestAnimationFrame(() => r(eval(lit))), 1500))", LIT)
+    check("3e the view comes back after a graphics driver reset", back > 0, str(back))
+    errors[:] = [e for e in errors if "Context Lost" not in e and "CONTEXT_LOST" not in e]
+
     # 4. rest in cover. SwiftShader is slow: shrink the viewport and drop to Low so the day tick arrives quickly.
     page.set_viewport_size({"width": 320, "height": 180})
     page.evaluate("__pike.view.setGfx({...__pike.view.gfx, quality: 'low'})")

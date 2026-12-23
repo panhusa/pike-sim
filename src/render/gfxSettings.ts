@@ -46,6 +46,9 @@ export function autoQuality(s: GfxSettings, avgFps: number): GfxSettings {
   return { ...s, quality: s.quality === "ultra" && avgFps >= 25 ? "high" : "low" };
 }
 
+/** The graphics driver gave up and started again during play: one step down, unless the player picked the quality. */
+export const afterReset = (s: GfxSettings): GfxSettings => (s.qualityChosen ? s : { ...s, quality: QUALITIES[Math.min(QUALITIES.length - 1, rank(s.quality) + 1)]! });
+
 /** The player's own choice is far too slow here: nothing is changed behind their back, but they are told. */
 export const slowByChoice = (s: GfxSettings, avgFps: number): boolean => s.qualityChosen && s.quality !== "low" && avgFps < 25;
 
