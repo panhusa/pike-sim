@@ -9,10 +9,11 @@ import { seededRng, type RenderCtx } from "./ctx";
 import { CrawlerPoser, demoPose } from "./crawlerPose";
 import { applyShell, crustaceanGeometryFor, setShellPose, shellPose } from "./crustacean";
 import { applyFishSkin, waterEnvironment } from "./fish";
-import { addTailWag } from "./fishGeometry";
+import { applySwim, poseBuffers, posedGeometry, posesChanged, writePose } from "./fishGeometry";
+import { bodyPlan, SwimPose } from "./swim";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
 import type { GfxSettings } from "./gfxSettings";
-import { groundMix, groundUniforms, paintGround } from "./groundTextures";
+import { groundMix, groundUniforms, startGround } from "./groundTextures";
 import { plantMaterial, plantModels, type PlantKind } from "./plants";
 import type { FishSpecies } from "./shaders/fishSkin.glsl";
 import { domeFragment, domeVertex } from "./shaders/snell.glsl";
@@ -104,7 +105,8 @@ export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, sti
     return m;
   };
   const ground = groundUniforms();
-  garbage.push(paintGround(renderer, ground, "low"));
+  const groundPaint = startGround(renderer, ground, "low");
+  garbage.push(groundPaint);
   const bedGeo = buildBed(rng);
   const bed = new THREE.Mesh(bedGeo, lit(bedMaterial(ground)));
   bed.position.y = BED;
@@ -209,6 +211,8 @@ void main() {
     group: THREE.Group;
     skin: string;
     crawler: boolean;
+    /** a fish's own motion: `u` body lengths a second */
+    swim: ((u: number, yaw: number, dt: number, yawn: boolean) => void) | null;
     /** seconds since it was told to come (or go) */
     t: number;
     dir: number;
@@ -219,12 +223,24 @@ void main() {
   const makeActor = (skin: PreyKind | "pike", dir: number): Actor => {
     const crawler = isCrawlerSkin(skin);
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.05, vertexColors: crawler, envMap, envMapIntensity: 1.15 });
-    const geo = crawler ? crustaceanGeometryFor(skin, "hero") : buildFishModel(skin as FishSpecies, DETAIL.hero);
-    if (crawler) applyShell(mat, ctx, shell);
-    else {
-      const snake = !!ANATOMY[skin as FishSpecies].snake;
-      addTailWag(mat, { uTime, uWag: { value: snake ? 0.03 : 0.028 }, uFreq: { value: snake ? 5 : 3.4 }, uSnake: { value: snake ? 1 : 0 } }, false);
-      applyFishSkin(mat, ctx, skin as FishSpecies, 1, 0.15, fill);
+    let geo: THREE.BufferGeometry;
+    let swim: Actor["swim"] = null;
+    if (crawler) {
+      geo = crustaceanGeometryFor(skin, "hero");
+      applyShell(mat, ctx, shell);
+    } else {
+      const fish = skin as FishSpecies;
+      const poses = poseBuffers(1);
+      const p = new SwimPose(5, { ...bodyPlan(fish), flashes: false });
+      geo = posedGeometry(buildFishModel(fish, DETAIL.hero), poses);
+      swim = (u, yaw, dt, yawn) => {
+        p.step({ speed: u * 0.4, yaw, pitch: 0, lengthM: 0.4, dt, exact: true, lunge: yawn });
+        writePose(poses, 0, p);
+        posesChanged(poses);
+      };
+      swim(0.8, 0, 1 / 60, false);
+      applySwim(mat, !!ANATOMY[fish].snake);
+      applyFishSkin(mat, ctx, fish, 1, 0.15, fill);
     }
     applyCaustics(mat, ctx);
     applyWater(mat, ctx);
@@ -235,7 +251,7 @@ void main() {
     group.visible = false;
     scene.add(group);
     garbage.push(geo, mat);
-    return { group, skin, crawler, t: 0, dir };
+    return { group, skin, crawler, swim, t: 0, dir };
   };
   // every animal shown stays built while the menu is open, so paging back and forth never compiles a shader twice
   const cast = new Map<string, Actor>();
@@ -316,7 +332,7 @@ void main() {
   const frame = (now: number): void => {
     if (dead) return;
     raf = requestAnimationFrame(frame);
-    if (document.hidden || now - last < pace.minGapMs) return;
+    if (!warm || document.hidden || now - last < pace.minGapMs) return;
     if (actor) watchPace((now - last) / 1000);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
@@ -335,10 +351,13 @@ void main() {
     if (actor) {
       actor.t += still ? 1 : dt;
       pose(actor, false);
+      // it comes in fast, then idles along, and yawns once in a while
+      if (!still) actor.swim?.(0.75 + 2.6 * (1 - ease(actor.t / SWAP_S)), -actor.group.rotation.y, dt, actor.t % 11 > 10.4);
     }
     leaving = leaving.filter((a) => {
       a.t += still ? 1 : dt;
       pose(a, true);
+      if (!still) a.swim?.(3.2, -a.group.rotation.y, dt, false);
       if (a.t < SWAP_S) return true;
       a.group.visible = false;
       return false;
@@ -346,6 +365,14 @@ void main() {
     renderer.render(scene, camera);
   };
   raf = requestAnimationFrame(frame);
+  // nothing is drawn before its shaders are ready, so the page answers at once meanwhile
+  let warm = false;
+  const soon = (compiled: Promise<unknown>): Promise<unknown> => Promise.race([compiled, new Promise((r) => setTimeout(r, 6000))]).catch(() => undefined);
+  const lakeReady = soon(renderer.compileAsync(scene, camera)).then(() => {
+    if (dead) return;
+    groundPaint.paint();
+    warm = true;
+  });
 
   return {
     setSpecies(skin, dir) {
@@ -369,7 +396,7 @@ void main() {
       next.group.visible = true;
       const ready = renderer.compileAsync(next.group, camera, scene);
       if (actor !== next) next.group.visible = false;
-      Promise.race([ready, new Promise((r) => setTimeout(r, 4000))]).then(enter, enter);
+      void Promise.all([lakeReady, soon(ready)]).then(enter);
     },
     setStage(s) {
       stage = s;

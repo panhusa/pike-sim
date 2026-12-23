@@ -1,9 +1,7 @@
 import * as THREE from "three";
 import type { PikeState } from "../sim/pike";
 import type { World } from "../sim/world";
-
-/** Chase distance in metres: 3.5 body lengths, never closer than 0.6 m. */
-export const chaseDistance = (lengthCm: number): number => Math.max(0.6, (3.5 * lengthCm) / 100);
+import { aboveBed, drawnBedY } from "./bedGrid";
 
 export type CameraMode = "chase" | "close" | "wide" | "side" | "cinematic" | "eye";
 export const CAMERA_MODES: CameraMode[] = ["chase", "close", "wide", "side", "cinematic", "eye"];
@@ -20,6 +18,8 @@ interface ModeSpec {
   /** distance in body lengths, and the floor in metres */
   distBL: number;
   minM: number;
+  /** share of that distance on a phone held upright: the picture is narrow, so come in closer */
+  tall: number;
   /** camera elevation above the body axis, radians (positive = above, looking down) */
   elev: number;
   /** horizontal angle from straight behind, radians (+ = to the fish's left) */
@@ -36,11 +36,11 @@ interface ModeSpec {
 
 const SPECS: Record<Exclude<CameraMode, "eye">, ModeSpec> = {
   // raised three-quarter rear view: straight behind, a pike is a thin tail-on sliver and its heading is hard to read
-  chase: { distBL: 3.0, minM: 0.6, elev: 0.36, angle: 0.32, yawFollow: 3, posFollow: 6, lead: 1.2, freeLook: true },
-  close: { distBL: 1.5, minM: 0.3, elev: 0.1, angle: 0.5, yawFollow: 4, posFollow: 12, lead: 0.4, freeLook: true },
-  wide: { distBL: 6, minM: 1.5, elev: 0.5, angle: 0.15, yawFollow: 1.2, posFollow: 4, lead: 2, freeLook: false },
-  side: { distBL: 2.6, minM: 0.5, elev: 0.08, angle: Math.PI / 2, yawFollow: 1.5, posFollow: 4, lead: 0.2, freeLook: false },
-  cinematic: { distBL: 3, minM: 0.55, elev: 0.18, angle: 0, yawFollow: 0.8, posFollow: 2.5, lead: 0, freeLook: false },
+  chase: { distBL: 1.85, minM: 0.41, tall: 1, elev: 0.3, angle: 0.45, yawFollow: 3, posFollow: 6, lead: 0.9, freeLook: true },
+  close: { distBL: 1.15, minM: 0.25, tall: 0.8, elev: 0.1, angle: 0.5, yawFollow: 4, posFollow: 12, lead: 0.3, freeLook: true },
+  wide: { distBL: 5, minM: 1.2, tall: 0.65, elev: 0.5, angle: 0.15, yawFollow: 1.2, posFollow: 4, lead: 2, freeLook: false },
+  side: { distBL: 2.2, minM: 0.45, tall: 0.75, elev: 0.08, angle: Math.PI / 2, yawFollow: 1.5, posFollow: 4, lead: 0.2, freeLook: false },
+  cinematic: { distBL: 2.5, minM: 0.5, tall: 0.75, elev: 0.18, angle: 0, yawFollow: 0.8, posFollow: 2.5, lead: 0, freeLook: false },
 };
 
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
@@ -98,7 +98,7 @@ export class CameraRig {
 
   update(player: PikeState, look: { yaw: number; pitch: number }, world: World, dt: number): void {
     const L = player.lengthCm / 100;
-    const p = player.pos;
+    const p = { x: player.pos.x, y: aboveBed(world, player.pos, L * 0.06), z: player.pos.z }; // where it is drawn
     const fx = Math.cos(player.yaw);
     const fz = Math.sin(player.yaw);
 
@@ -128,13 +128,13 @@ export class CameraRig {
     else this.camYaw += wrap(wantYaw - this.camYaw) * (1 - Math.exp(-s.yawFollow * dt));
     if (this.mode === "cinematic") this.cineAngle += dt * 0.18;
 
-    // portrait phones: a narrow screen, so come in closer to keep the fish a decent size
-    const portrait = this.cam.aspect < 1 ? 0.65 : 1;
+    const portrait = this.cam.aspect < 1 ? s.tall : 1;
     // pull back a little during a burst, so the lunge reads as fast and the target stays in frame
     const burst = player.burstTimeLeft > 0 ? 1 : 0;
     this.burstPull += (burst - this.burstPull) * (1 - Math.exp(-(burst ? 5 : 2) * dt));
     // the metre floor shrinks for tiny fish (a 1 cm larva would vanish at 0.6 m); unchanged from 22 cm up
-    const floor = s.minM * Math.min(1, Math.max(0.05, L / 0.22));
+    const small = Math.min(1, L / 0.22);
+    const floor = s.minM * Math.max(0.05, small);
     const dist = Math.max(floor * portrait, s.distBL * L) * this.zoom * portrait * (1 + 0.25 * this.burstPull);
     this.lastDist = dist;
     const angle = s.angle + this.orbit + (this.mode === "cinematic" ? this.cineAngle : 0);
@@ -153,10 +153,11 @@ export class CameraRig {
       this.init = true;
     }
     this.pos.lerp(this.want, 1 - Math.exp(-s.posFollow * dt));
-    // keep the camera in the water column and inside the shore
-    const bottom = world.bottomY(this.pos.x, this.pos.z) + 0.15;
+    // keep the camera in the water column and inside the shore, with less room to spare for a tiny fish: it lives next to both
+    const room = Math.max(0.2, small);
+    const bottom = drawnBedY(world, this.pos.x, this.pos.z) + 0.15 * room;
     // out of the water during a leap the camera may follow it up; back under as soon as it splashes in
-    const ceilWant = player.pos.y > -0.05 ? 2.5 : -0.12;
+    const ceilWant = player.pos.y > -0.05 * room ? 2.5 : -0.12 * room;
     this.ceil += (ceilWant - this.ceil) * (1 - Math.exp(-(ceilWant > this.ceil ? 6 : 14) * dt));
     this.pos.y = Math.min(this.ceil, Math.max(bottom, this.pos.y));
     world.clampXZ(this.pos, 1);

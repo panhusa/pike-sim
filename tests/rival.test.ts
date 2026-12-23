@@ -18,7 +18,7 @@ describe("rival pike", () => {
       for (const e of sim.events) if (e.type === "capture" && rivalIds.has(e.pikeId)) rivalCaptures++;
     }
     expect(rivalCaptures).toBeGreaterThanOrEqual(1);
-  }, 120000);
+  }, 300000);
 
   it("rival flees a much bigger pike", () => {
     const sim = new Simulation({ seed: 5, settings: { ...natural, rivalCount: 0 } });

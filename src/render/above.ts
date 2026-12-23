@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { RenderCtx } from "./ctx";
 import { buildShore, haze } from "./shore";
-import { landHeight } from "./terrain";
+import { landHeight } from "./bedGrid";
 import { noiseGlsl } from "./shaders/noise.glsl";
 
 const SKY_R = 380;

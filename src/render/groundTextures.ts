@@ -22,52 +22,91 @@ const flat = (rgba: [number, number, number, number]): THREE.DataArrayTexture =>
   t.needsUpdate = true;
   return t;
 };
-/** Plain stand-ins (mid grey, flat) until paintGround has run. */
+/** Plain stand-ins (mid grey, flat) until the ground is painted. */
 export const groundUniforms = (): GroundUniforms => ({ uGroundColor: { value: flat([140, 130, 110, 128]) }, uGroundRelief: { value: flat([128, 128, 255, 255]) } });
 
 const texels = (q: GfxQuality): number => (q === "low" ? 512 : 1024);
 
-/** Paints the textures into `u`. Returns what frees them. */
-export function paintGround(r: THREE.WebGLRenderer, u: GroundUniforms, q: GfxQuality): { dispose(): void } {
+/** Random numbers for the shaders: the same every time, so every lake has the same kinds of ground. */
+function dice(): THREE.DataTexture {
+  const n = 256, data = new Uint8Array(n * n * 4);
+  let s = 0x2f6e2b1;
+  for (let i = 0; i < data.length; i++) {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    data[i] = (t ^ (t >>> 14)) & 255;
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.needsUpdate = true;
+  return t;
+}
+
+export interface GroundJob {
+  /** Paints the textures into the uniforms; the first call does the work, and waits for any shader still compiling. */
+  paint(): void;
+  dispose(): void;
+}
+
+/** Hands the ground's shaders to the driver, which compiles them while the rest of the scene is built. paint() uses them. */
+export function startGround(r: THREE.WebGLRenderer, u: GroundUniforms, q: GfxQuality): GroundJob {
   const n = texels(q);
-  const make = (): THREE.WebGLArrayRenderTarget => {
-    const t = new THREE.WebGLArrayRenderTarget(n, n, LAYERS, { depthBuffer: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, anisotropy: Math.min(q === "low" ? 4 : 8, r.capabilities.getMaxAnisotropy()) });
-    return t;
-  };
-  const color = make(), relief = make();
+  const make = (): THREE.WebGLArrayRenderTarget =>
+    new THREE.WebGLArrayRenderTarget(n, n, LAYERS, { depthBuffer: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, anisotropy: Math.min(q === "low" ? 4 : 8, r.capabilities.getMaxAnisotropy()) });
   const raw = new THREE.WebGLRenderTarget(n, n, { depthBuffer: false, type: THREE.HalfFloatType, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-  const uniforms = { uLayer: { value: 0 }, tRaw: { value: raw.texture }, uTexel: { value: 1 / n }, uSteep: { value: 0 } };
+  const uniforms = { tDice: { value: dice() }, uOne: { value: 1 }, tRaw: { value: raw.texture }, uTexel: { value: 1 / n }, uSteep: { value: 0 } };
   const mat = (fragmentShader: string): THREE.ShaderMaterial => new THREE.ShaderMaterial({ uniforms, vertexShader: groundVertex, fragmentShader, depthTest: false, depthWrite: false, toneMapped: false });
-  const mats = [mat(groundRawFragment), mat(groundColorFragment), mat(groundReliefFragment)] as const;
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mats[0]);
+  const surfaces = GROUND_TILE_M.map((_, layer) => mat(groundRawFragment(layer)));
+  const [colors, reliefs] = [mat(groundColorFragment), mat(groundReliefFragment)];
+  const quad = new THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>(new THREE.PlaneGeometry(2, 2), [...surfaces, colors, reliefs]);
   quad.frustumCulled = false;
   const scene = new THREE.Scene().add(quad);
   const cam = new THREE.Camera();
-  const was = r.getRenderTarget();
-  const shadows = r.shadowMap.autoUpdate;
-  r.shadowMap.autoUpdate = false;
-  for (let layer = 0; layer < LAYERS; layer++) {
-    uniforms.uLayer.value = layer;
-    uniforms.uSteep.value = GROUND_RELIEF_M[layer]! / GROUND_TILE_M[layer]!;
-    for (const [i, target] of [raw, color, relief].entries()) {
-      quad.material = mats[i as 0 | 1 | 2];
-      r.setRenderTarget(target, i === 0 ? 0 : layer);
-      r.render(scene, cam);
-    }
-  }
-  r.setRenderTarget(was);
-  r.shadowMap.autoUpdate = shadows;
-  quad.geometry.dispose();
-  for (const m of mats) m.dispose();
-  raw.dispose();
-  u.uGroundColor.value.dispose();
-  u.uGroundRelief.value.dispose();
-  u.uGroundColor.value = color.texture;
-  u.uGroundRelief.value = relief.texture;
+  /** Runs `f` drawing into other targets than the screen, and puts everything back. */
+  const aside = (f: () => void): void => {
+    const was = r.getRenderTarget(), shadows = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false;
+    r.setRenderTarget(raw); // a program is made for the kind of target it draws to
+    f();
+    r.setRenderTarget(was);
+    r.shadowMap.autoUpdate = shadows;
+  };
+  const tidy = (): void => {
+    quad.geometry.dispose();
+    for (const m of [...surfaces, colors, reliefs]) m.dispose();
+    uniforms.tDice.value.dispose();
+    raw.dispose();
+  };
+  aside(() => r.compile(scene, cam));
+  let waiting = true;
+  let painted: THREE.WebGLArrayRenderTarget[] = [];
   return {
+    paint() {
+      if (!waiting) return;
+      waiting = false;
+      const color = make(), relief = make();
+      aside(() => {
+        for (let layer = 0; layer < LAYERS; layer++) {
+          uniforms.uSteep.value = GROUND_RELIEF_M[layer]! / GROUND_TILE_M[layer]!;
+          for (const [m, target, at] of [[surfaces[layer]!, raw, 0], [colors, color, layer], [reliefs, relief, layer]] as const) {
+            quad.material = m;
+            r.setRenderTarget(target, at);
+            r.render(scene, cam);
+          }
+        }
+      });
+      tidy();
+      u.uGroundColor.value.dispose();
+      u.uGroundRelief.value.dispose();
+      u.uGroundColor.value = color.texture;
+      u.uGroundRelief.value = relief.texture;
+      painted = [color, relief];
+    },
     dispose() {
-      color.dispose();
-      relief.dispose();
+      if (waiting) tidy();
+      waiting = false;
+      for (const t of painted) t.dispose();
+      painted = [];
     },
   };
 }

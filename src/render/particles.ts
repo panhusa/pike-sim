@@ -99,6 +99,17 @@ export function buildParticles(ctx: RenderCtx): {
   sGeo.setAttribute("position", new THREE.BufferAttribute(sPos, 3));
   sGeo.setAttribute("color", new THREE.BufferAttribute(sCol, 3));
   const sMat = new THREE.PointsMaterial({ color: 0xd8efe8, size: 0.028, map: tex, transparent: true, opacity: 0.65, depthWrite: false, vertexColors: true });
+  // a speck right in front of the camera is a faint blur, not a ball
+  sMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying float vFaint;")
+      .replace("#include <logdepthbuf_vertex>", `#include <logdepthbuf_vertex>
+	float most = scale * 0.022;
+	vFaint = pow(min(1.0, most / gl_PointSize), 1.6);
+	gl_PointSize = min(gl_PointSize, most);`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vFaint;").replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.a *= vFaint;");
+  };
+  sMat.customProgramCacheKey = () => "snow";
   applyWater(sMat, ctx);
   const snow = new THREE.Points(sGeo, sMat);
   snow.frustumCulled = false;

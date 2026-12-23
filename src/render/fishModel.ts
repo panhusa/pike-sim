@@ -6,6 +6,10 @@
  *   aPart  0 body, 1 fin, 2 eye, 3 barbel (whisker)
  *   aUV    body: (along 0 nose..1 tail, around 0 belly..1 back); fin: (base 0..1, base->tip 0..1); eye: (angle from pupil /pi, 0); barbel: (base 0..1 tip, 0)
  *   aFin   fin id (FIN.*), -1 off fins
+ * and for the pose shader (fishGeometry.ts):
+ *   aRoot  fins: the point this part hangs on; body: the corner of the mouth
+ *   aJaw   body: (+1 above the gape, -1 below it; how much it is gill cover 0..1; way round, belly 0 .. back 1);
+ *          eye: place on its disc (forward, up, 0)
  */
 import * as THREE from "three";
 import type { FishSpecies } from "./shaders/fishSkin.glsl";
@@ -65,10 +69,10 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
   ...EURO_ANATOMY,
   pike: {
     body: [
-      [0, 0.004, 0.004, 0.01],
-      [0.03, 0.013, 0.012, 0.025],
-      [0.08, 0.021, 0.021, 0.033],
-      [0.14, 0.033, 0.032, 0.04],
+      [0, 0.006, 0.006, 0.014],
+      [0.03, 0.0135, 0.0145, 0.027],
+      [0.08, 0.0195, 0.0235, 0.034],
+      [0.14, 0.0335, 0.0335, 0.04],
       [0.22, 0.047, 0.045, 0.047],
       [0.35, 0.058, 0.057, 0.051],
       [0.5, 0.062, 0.063, 0.049],
@@ -81,12 +85,12 @@ export const ANATOMY: Record<FishSpecies, Anatomy> = {
     squareness: 2.5,
     gillT: 0.235,
     eye: { t: 0.125, yFrac: 0.55, r: 0.0125 },
-    mouth: { tEnd: 0.13, yFrac: -0.1 },
+    mouth: { tEnd: 0.11, yFrac: -0.1 },
     dorsal1: { t0: 0.69, t1: 0.83, h: (u) => 0.03 + bump(u * 0.85 + 0.1, 0.045, 0.7), sweep: 0.03 },
     anal: { t0: 0.71, t1: 0.84, h: (u) => 0.025 + bump(u * 0.85 + 0.1, 0.04, 0.7), sweep: 0.03 },
     caudal: { len: 0.13, span: 0.1, fork: 0.45 },
-    pectoral: { t: 0.24, len: 0.085 },
-    pelvic: { t: 0.5, len: 0.07 },
+    pectoral: { t: 0.235, len: 0.085 },
+    pelvic: { t: 0.5, len: 0.075 },
   },
   perch: {
     body: [
@@ -235,6 +239,12 @@ const step = (a: number, b: number, x: number): number => {
   const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return u * u * (3 - 2 * u);
 };
+/** Where the gill cover ends, along the body, at a height (0 belly .. 1 back): farthest back in the middle, well forward at the throat. Mirrored in the skin shader. */
+export const GILL_CURVE = { up: 0.14, down: 0.42, bend: 2.2 };
+export function gillEdge(gillT: number, around: number): number {
+  const up = Math.max(0, around - 0.5) * 2, down = Math.max(0, 0.5 - around) * 2;
+  return gillT * (1 - GILL_CURVE.up * up * up - GILL_CURVE.down * Math.pow(down, GILL_CURVE.bend));
+}
 const sgnPow = (v: number, e: number): number => Math.sign(v) * Math.pow(Math.abs(v), e);
 
 interface Builder {
@@ -242,10 +252,18 @@ interface Builder {
   uv: number[];
   part: number[];
   fin: number[];
+  root: number[];
+  jaw: number[];
   idx: number[];
 }
 
-function addGrid(b: Builder, rows: number, cols: number, at: (r: number, c: number) => [number, number, number], uvAt: (r: number, c: number) => [number, number], part: number, fin: number, wrapCols = false): void {
+/** What a grid hangs on (aRoot) and how it opens (aJaw), per vertex. */
+interface Hinge {
+  root?: (r: number, c: number) => [number, number, number];
+  jaw?: (r: number, c: number) => [number, number, number];
+}
+
+function addGrid(b: Builder, rows: number, cols: number, at: (r: number, c: number) => [number, number, number], uvAt: (r: number, c: number) => [number, number], part: number, fin: number, wrapCols = false, hinge: Hinge = {}): void {
   const o = b.pos.length / 3;
   const nc = wrapCols ? cols : cols + 1;
   for (let r = 0; r <= rows; r++) {
@@ -254,6 +272,8 @@ function addGrid(b: Builder, rows: number, cols: number, at: (r: number, c: numb
       b.uv.push(...uvAt(r, c));
       b.part.push(part);
       b.fin.push(fin);
+      b.root.push(...(hinge.root?.(r, c) ?? [0, 0, 0]));
+      b.jaw.push(...(hinge.jaw?.(r, c) ?? [0, 0, 0]));
     }
   }
   for (let r = 0; r < rows; r++) {
@@ -284,9 +304,8 @@ export const DETAIL: Record<"high" | "low" | "hero" | "far", FishDetail> = {
 };
 
 /** Build the full fish (body, fins, eyes) for a species at a detail level. */
-export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.BufferGeometry {
-  const a = ANATOMY[species];
-  const b: Builder = { pos: [], uv: [], part: [], fin: [], idx: [] };
+export function buildFishModel(species: FishSpecies, detail: FishDetail, a: Anatomy = ANATOMY[species]): THREE.BufferGeometry {
+  const b: Builder = { pos: [], uv: [], part: [], fin: [], root: [], jaw: [], idx: [] };
   const tEnd = a.body[a.body.length - 1]![0];
   const top = (t: number) => profile(a.body, 1, t);
   const bot = (t: number) => profile(a.body, 2, t);
@@ -299,11 +318,35 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
     const s = Math.sin(ang);
     const c = Math.cos(ang);
     // the gill cover stands proud of the body behind it (only worth it where there are rows enough to show the step)
-    const cover = detail.along < 50 ? 1 : 1 + 0.05 * step(a.gillT - 0.1, a.gillT - 0.012, t) * (1 - step(a.gillT - 0.004, a.gillT + 0.018, t)) * (0.35 + 0.65 * Math.abs(c));
+    const edge = gillEdge(a.gillT, 0.5 + 0.5 * s);
+    const cover = detail.along < 50 ? 1 : 1 + 0.055 * step(edge - 0.1, edge - 0.012, t) * (1 - step(edge - 0.003, edge + 0.014, t)) * (0.35 + 0.65 * Math.abs(c));
     const h = (s >= 0 ? top(t) : bot(t)) * (1 + (cover - 1) * 0.4);
     // pike snout: flatter (boxier) toward the nose; belly a little flatter than the back
     const sq = s >= 0 ? e : e * 0.92;
-    return [0.5 - t, sgnPow(s, sq) * h, sgnPow(c, sq) * wid(t) * cover];
+    return [0.5 - t, sgnPow(s, sq) * h, sgnPow(c, sq) * wid(t) * cover * (1 - 0.93 * step(tEnd - 0.05, tEnd, t))]; // the flanks close in on the root of the tail
+  };
+  // the corner of the mouth, and which side of the gape a column is on (the column just below the gape line starts the lower jaw)
+  const { tEnd: mt, yFrac: my } = a.mouth;
+  const corner: [number, number, number] = [0.5 - mt, (my >= 0 ? top(mt) : bot(mt)) * my, 0];
+  const jawOf = (sin: number): number => (sin > my - 1e-6 ? 1 : -1);
+  const sinOf = (c: number): number => Math.sin((c / detail.around) * Math.PI * 2);
+  const cover = (t: number, around: number): number => step(gillEdge(a.gillT, around) - 0.09, gillEdge(a.gillT, around) - 0.02, t) * (1 - step(gillEdge(a.gillT, around) - 0.004, gillEdge(a.gillT, around) + 0.014, t));
+  // how far round the body each column lies, measured along the skin of its ring
+  const FINE = 48;
+  const girths = Array.from({ length: detail.along + 1 }, (_, r) => {
+    const way = [0];
+    let was = bodyPoint(tAt(r), -Math.PI / 2);
+    for (let k = 1; k <= FINE; k++) {
+      const p = bodyPoint(tAt(r), (k / FINE - 0.5) * Math.PI);
+      way.push(way[k - 1]! + Math.hypot(p[1] - was[1], p[2] - was[2]));
+      was = p;
+    }
+    return way.map((w) => w / way[FINE]!);
+  });
+  const girth = (r: number, c: number): number => {
+    const k = (Math.asin(Math.max(-1, Math.min(1, sinOf(c)))) / Math.PI + 0.5) * FINE;
+    const i = Math.min(FINE - 1, Math.floor(k));
+    return girths[r]![i]! + (girths[r]![i + 1]! - girths[r]![i]!) * (k - i);
   };
   addGrid(
     b,
@@ -314,6 +357,7 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
     0,
     -1,
     true,
+    { root: () => corner, jaw: (r, c) => [jawOf(sinOf(c)), cover(tAt(r), 0.5 + 0.5 * sinOf(c)), girth(r, c)] },
   );
   // nose cap
   {
@@ -322,6 +366,8 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
     b.uv.push(0, 0.5);
     b.part.push(0);
     b.fin.push(-1);
+    b.root.push(...corner);
+    b.jaw.push(jawOf(0), 0, 0.5);
     for (let c = 0; c < detail.around; c++) b.idx.push(o, c, (c + 1) % detail.around);
   }
 
@@ -344,6 +390,8 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
       (r, c) => [c / C, r / R],
       1,
       finId,
+      false,
+      { root: (_, c) => [0.5 - (o.t0 + ((o.t1 - o.t0) * c) / C), sign * (sign > 0 ? top : bot)(o.t0 + ((o.t1 - o.t0) * c) / C) * 0.96, 0] },
     );
   };
   median(a.dorsal1, 1, FIN.dorsal1);
@@ -362,56 +410,67 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
       (r, c) => {
         const u = c / C;
         const v = r / R;
-        const s = u * 2 - 1;
-        // an unforked tail is a rounded paddle, a forked one is longest at its two tips
-        const round = cf.fork < 0.05 ? Math.sqrt(1 - 0.72 * s * s) : 1;
-        const reach = round * cf.len * (1 - cf.fork + cf.fork * Math.pow(Math.abs(s), 1.15)) * (1 - 0.12 * step(0.86, 1, Math.abs(s)));
-        const tipY = s * cf.span;
-        return [xb - reach * v, s * hb * (1 - v) + tipY * v, 0];
+        const s = u * 2 - 1, out = Math.abs(s);
+        // an unforked tail is a rounded paddle; a forked one has two full lobes, their outer edge bowed, their tips rounded off
+        const round = cf.fork < 0.05 ? Math.sqrt(1 - 0.86 * s * s) : 1;
+        const reach = round * cf.len * (1 - cf.fork * 0.72 * (1 - Math.pow(out, 0.85))) * (1 - 0.2 * step(0.8, 1, out));
+        const spread = Math.pow(v, 0.78);
+        return [xb - reach * v, s * (hb + (cf.span - hb) * spread), 0];
       },
       (r, c) => [c / C, r / R],
       1,
       FIN.caudal,
+      false,
+      { root: (_, c) => [xb, ((c / C) * 2 - 1) * hb, 0] },
     );
   }
 
-  // paired fins (left and right): pectoral just behind the gill cover, pelvic under the belly
-  const paired = (t: number, len: number, yAt: (t: number) => number, out: number, down: number, finId: number): void => {
+  // paired fins (left and right): pectoral just behind the gill cover, pelvic under the belly. A fan of rays from a short
+  // base, the first the longest: `from` and `to` are the angles of the first and last ray below straight back.
+  const paired = (t: number, len: number, yAt: (t: number) => number, out: number, from: number, to: number, upright: number, finId: number): void => {
+    const cols = Math.max(3, Math.round(C / 2));
     for (const side of [1, -1]) {
+      const base = (u: number): [number, number, number] => {
+        const tt = t + len * 0.2 * u * (1 - upright);
+        return [0.5 - tt, yAt(tt) - len * 0.2 * u * upright, side * wid(tt) * 0.9];
+      };
       addGrid(
         b,
         R,
-        Math.max(3, Math.round(C / 2)),
+        cols,
         (r, c) => {
-          const cols = Math.max(3, Math.round(C / 2));
-          const u = c / cols;
-          const v = r / R;
-          // a fan from a short base: the leading ray points down and back, the trailing one nearly straight back
-          const tt = t + len * 0.22 * u;
-          const reach = len * 1.3 * (0.82 + 0.18 * Math.sin(Math.PI * (0.15 + 0.7 * u))) * (1 - 0.3 * u);
-          const ang = down * (1.75 - 1.6 * u);
-          const o = out * (1 - 0.35 * v);
-          return [0.5 - tt - Math.cos(ang) * reach * v, yAt(tt) - Math.sin(ang) * reach * v, side * (wid(tt) * 0.9 + reach * v * o)];
+          const u = c / cols, v = r / R;
+          const [x, y, z] = base(u);
+          const ang = from + (to - from) * u;
+          const reach = len * 1.3 * (1 - 0.48 * Math.pow(u, 1.4)) * (0.86 + 0.14 * Math.sin(Math.PI * Math.min(1, 0.12 + u))) * v;
+          return [x - Math.cos(ang) * reach, y - Math.sin(ang) * reach, z + side * reach * out * (1 - 0.35 * v)];
         },
-        (r, c) => [c / Math.max(3, Math.round(C / 2)), r / R],
+        (r, c) => [c / cols, r / R],
         1,
         finId,
+        false,
+        { root: () => base(0) },
       );
     }
   };
-  paired(a.pectoral.t, a.pectoral.len, (t) => -bot(t) * 0.45, 0.28, 0.5, FIN.pectoral);
-  paired(a.pelvic.t, a.pelvic.len, (t) => -bot(t) * 0.88, 0.22, 0.45, FIN.pelvic);
+  paired(a.pectoral.t, a.pectoral.len, (t) => -bot(t) * 0.4, 0.28, -0.08, 0.95, 0.75, FIN.pectoral);
+  paired(a.pelvic.t, a.pelvic.len, (t) => -bot(t) * 0.88, 0.22, 0.42, 1.25, 0, FIN.pelvic);
 
-  // --- eyes: spheres set into the head, slightly proud of the skin ---
+  // --- eyes: flattened balls set into the head, facing the way the skin faces there ---
   {
-    const t = a.eye.t;
-    const r = a.eye.r;
-    const y = top(t) * a.eye.yFrac;
-    const sinA = Math.max(-1, Math.min(1, y / top(t)));
-    const zSkin = wid(t) * Math.pow(Math.max(0, 1 - Math.abs(sinA) ** a.squareness), 1 / a.squareness);
+    const { t, r, yFrac } = a.eye;
+    const ang = Math.asin(Math.sign(yFrac) * Math.pow(Math.min(1, Math.abs(yFrac)), 1 / e));
+    const skin = new THREE.Vector3(...bodyPoint(t, ang));
+    const round = new THREE.Vector3(...bodyPoint(t, ang + 0.05)).sub(skin), along = new THREE.Vector3(...bodyPoint(t - 0.01, ang)).sub(skin);
     const n = detail.eyeSeg;
     for (const side of [1, -1]) {
-      const cz = side * (zSkin - r * 0.35);
+      const out = along.clone().cross(round).normalize().multiplyScalar(-1);
+      if (out.z < 0) out.negate();
+      out.add(new THREE.Vector3(0, 0, 0.8)).normalize();
+      out.z *= side;
+      const up = new THREE.Vector3(0, 1, 0).addScaledVector(out, -out.y).normalize();
+      const fore = up.clone().cross(out).multiplyScalar(side);
+      const at = skin.clone().multiply(new THREE.Vector3(1, 1, side)).addScaledVector(out, -r * 0.22);
       addGrid(
         b,
         n,
@@ -419,12 +478,14 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
         (i, j) => {
           const th = (i / n) * Math.PI; // 0 at the pupil (pointing out), pi at the back
           const ph = (j / (n * 2)) * Math.PI * 2;
-          return [0.5 - t + Math.sin(th) * Math.cos(ph) * r, y + Math.sin(th) * Math.sin(ph) * r, cz + side * Math.cos(th) * r];
+          const p = at.clone().addScaledVector(fore, Math.sin(th) * Math.cos(ph) * r).addScaledVector(up, Math.sin(th) * Math.sin(ph) * r).addScaledVector(out, Math.cos(th) * r * 0.5);
+          return [p.x, p.y, p.z];
         },
         (i) => [i / n, 0],
         2,
         -1,
         true,
+        { jaw: (i, j) => [Math.sin((i / n) * Math.PI) * Math.cos((j / n) * Math.PI), Math.sin((i / n) * Math.PI) * Math.sin((j / n) * Math.PI), 0] },
       );
     }
   }
@@ -467,6 +528,8 @@ export function buildFishModel(species: FishSpecies, detail: FishDetail): THREE.
   g.setAttribute("aUV", new THREE.Float32BufferAttribute(b.uv, 2));
   g.setAttribute("aPart", new THREE.Float32BufferAttribute(b.part, 1));
   g.setAttribute("aFin", new THREE.Float32BufferAttribute(b.fin, 1));
+  g.setAttribute("aRoot", new THREE.Float32BufferAttribute(b.root, 3));
+  g.setAttribute("aJaw", new THREE.Float32BufferAttribute(b.jaw, 3));
   g.setIndex(b.idx);
   g.computeVertexNormals();
   return g;

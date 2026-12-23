@@ -4,7 +4,8 @@ import { defaultParams } from "../src/sim/params";
 import { World, type MapShape } from "../src/sim/world";
 import { seededRng } from "../src/render/ctx";
 import { cardGeometry, placeShore, type ShoreKind } from "../src/render/shore";
-import { groundCoords, landHeight } from "../src/render/terrain";
+import { groundCoords } from "../src/render/terrain";
+import { landHeight } from "../src/render/bedGrid";
 
 const big = (map: MapShape): World => new World(defaultParams.world, 1, map, true);
 

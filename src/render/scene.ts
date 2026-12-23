@@ -10,7 +10,7 @@ import { buildExtras } from "./extras";
 import { buildFish } from "./fish";
 import { HatchBurst } from "./hatch";
 import { DEFAULT_GFX, warmMayContinue, warmTargets, usesPost, type GfxSettings } from "./gfxSettings";
-import { groundUniforms, paintGround } from "./groundTextures";
+import { groundUniforms, startGround, type GroundJob } from "./groundTextures";
 import { buildParticles } from "./particles";
 import { buildPlants } from "./plants";
 import { buildTerrain } from "./terrain";
@@ -18,14 +18,13 @@ import { cullView } from "./cull";
 import { setOutlinesVisible } from "./outline";
 import { buildPost, pixelRatioFor, toneFor, type PostChain } from "./post";
 import { plantFadeScale } from "./shaders/plantFade.glsl";
-import { buildShadows, sunShadows } from "./shadows";
+import { buildShadows, shadowHalfM, sunShadows } from "./shadows";
 import { buildShafts, buildWater, createWaterUniforms } from "./water";
 
 type Part = { dispose(): void };
 
-/** The sun's shadow map: texels a side, and half the width (m) of the square of water it covers. */
+/** Texels a side of the sun's shadow map. */
 const shadowTexels = (g: GfxSettings): number => (g.quality === "ultra" ? 2048 : 1024);
-const SHADOW_HALF_M = 13;
 
 /** Orchestrator: owns the renderer, lights and camera, and delegates the world to the build* modules. */
 export class PikeScene {
@@ -54,7 +53,7 @@ export class PikeScene {
   private shadowsOn = true;
   private post: PostChain | null = null;
   private parts: Part[];
-  private groundPaint: Part;
+  private groundPaint: GroundJob;
   private gfx: GfxSettings;
   /** set by dispose(); a late prewarm stage then does nothing */
   private disposed = false;
@@ -70,17 +69,14 @@ export class PikeScene {
     this.renderer.info.autoReset = false; // the post chain renders several passes per frame; reset once per frame
     this.scene.add(this.sunlight, this.sunlight.target, this.ambient);
     const sh = this.sunlight.shadow;
-    sh.camera.left = sh.camera.bottom = -SHADOW_HALF_M;
-    sh.camera.right = sh.camera.top = SHADOW_HALF_M;
     sh.camera.near = 1;
     sh.camera.far = 60;
     sh.bias = -0.0004;
     sh.normalBias = 0.02;
-    sh.radius = 2.5;
     sh.intensity = 0.85;
     this.ctx = { scene: this.scene, camera: this.camera, renderer: this.renderer, sim, gfx, uTime: { value: 0 }, water: createWaterUniforms(sim.world.maxDepth), rng: (salt) => seededRng(sim.seed * 2654435761 + salt) };
     this.ctx.ground = groundUniforms();
-    this.groundPaint = paintGround(this.renderer, this.ctx.ground, gfx.quality);
+    this.groundPaint = startGround(this.renderer, this.ctx.ground, gfx.quality);
     this.rig = new CameraRig(this.camera);
     setOutlinesVisible(this.camera, gfx.style === "stylised");
     this.applyLook();
@@ -135,12 +131,18 @@ export class PikeScene {
       const m = o as THREE.Mesh;
       if (!m.isMesh || !(m.material instanceof THREE.MeshStandardMaterial) || this.above.owns(m)) return;
       m.receiveShadow = true;
-      m.castShadow = m.name !== "lakebed" && !m.material.transparent;
+      m.castShadow = m.name !== "lakebed" && (!m.material.transparent || !!m.material.userData.solid);
     });
   }
 
   /** Keep the shadow map over what the camera looks at, moved in whole texels so its edges do not crawl. */
-  private aimSun(): void {
+  private aimSun(lengthCm: number): void {
+    const half = shadowHalfM(lengthCm), cam = this.sunlight.shadow.camera;
+    if (cam.right !== half) {
+      cam.left = cam.bottom = -half;
+      cam.right = cam.top = half;
+      cam.updateProjectionMatrix();
+    }
     const dir = this.sunDir.copy(this.ctx.water.uWaterSun.value).normalize();
     if (!this.sunlight.castShadow) {
       this.sunlight.position.copy(dir).multiplyScalar(30);
@@ -149,9 +151,9 @@ export class PikeScene {
     const at = this.sunlight.target.position;
     this.camera.getWorldDirection(at);
     at.y = 0;
-    at.multiplyScalar(SHADOW_HALF_M * 0.55).add(this.rig.position);
+    at.multiplyScalar(half * 0.55).add(this.rig.position);
     // snap across the light's own axes
-    const texel = (2 * SHADOW_HALF_M) / shadowTexels(this.gfx);
+    const texel = (2 * half) / shadowTexels(this.gfx);
     this.sunSide.set(dir.y, -dir.x, 0).normalize();
     this.sunUp.crossVectors(dir, this.sunSide);
     const a = at.dot(this.sunSide);
@@ -313,7 +315,7 @@ export class PikeScene {
   /** Draw the current sim state from the player's pike. `look` is extra camera yaw/pitch offset. */
   render(player: PikeState, timeS: number, env: Environment, dt: number, look: { yaw: number; pitch: number }): void {
     this.ctx.uTime.value = timeS;
-    this.fish.setTailBeat(player);
+    this.groundPaint.paint(); // before the first frame only
 
     // Light follows the time of day; water colour and absorption are driven from env after the camera moves.
     const day = env.light;
@@ -337,7 +339,7 @@ export class PikeScene {
     plantFadeScale.value = Math.min(1, Math.max(0.03, player.lengthCm / 22));
     this.hatch.update(timeS);
     this.water.update(env, this.rig.position.y);
-    this.aimSun();
+    this.aimSun(player.lengthCm);
     this.sunlight.shadow.autoUpdate = this.rig.position.y <= 0; // a leap shows the whole shore: keep the last map
     this.particles.update(timeS, dt, this.rig.position, env);
     this.shafts.update(env, this.rig.position);

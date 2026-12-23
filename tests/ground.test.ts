@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { GROUND, GROUND_TILE_M, groundMix, groundUniforms } from "../src/render/groundTextures";
+import { GROUND, GROUND_TILE_M, groundMix, groundUniforms, startGround } from "../src/render/groundTextures";
 import { stoneGeometry } from "../src/render/terrain";
 import { bladeGeometry } from "../src/render/plants";
 
@@ -32,6 +32,50 @@ describe("what the lakebed is made of", () => {
   });
 });
 
+describe("painting the ground", () => {
+  /** A renderer that only writes down what it is asked to do. */
+  const recorder = () => {
+    const log: string[] = [], programs = new Set<string>();
+    let target: THREE.RenderTarget | null = null;
+    const each = (s: THREE.Object3D, f: (m: THREE.ShaderMaterial) => void): void => s.traverse((o) => [(o as THREE.Mesh).material ?? []].flat().forEach((m) => f(m as THREE.ShaderMaterial)));
+    const r = {
+      capabilities: { getMaxAnisotropy: () => 4 },
+      shadowMap: { autoUpdate: true },
+      getRenderTarget: () => target,
+      setRenderTarget: (t: THREE.RenderTarget | null) => void (target = t),
+      compile: (s: THREE.Scene) => (log.push("compile"), each(s, (m) => programs.add(m.fragmentShader))),
+      render: (s: THREE.Scene) => (log.push("draw"), each(s, (m) => expect(programs.has(m.fragmentShader), "drawn with a program that was not started").toBe(true))),
+    };
+    return { log, programs, r: r as unknown as THREE.WebGLRenderer };
+  };
+  it("starts all its shaders at once and draws nothing until asked, so they compile while the lake is built", () => {
+    const { log, programs, r } = recorder(), u = groundUniforms(), before = u.uGroundColor.value;
+    const job = startGround(r, u, "low");
+    expect(log).toEqual(["compile"]);
+    expect(programs.size).toBe(GROUND_TILE_M.length + 2); // one a layer, one for colours, one for relief
+    expect(u.uGroundColor.value).toBe(before);
+    job.paint();
+    expect(log.filter((l) => l === "draw")).toHaveLength(GROUND_TILE_M.length * 3);
+    expect(u.uGroundColor.value).not.toBe(before);
+    expect(r.getRenderTarget()).toBeNull();
+    const n = log.length;
+    job.paint(); // once is enough
+    expect(log).toHaveLength(n);
+    job.dispose();
+  });
+  it("keeps its shaders small: random numbers come from a texture, not from a hash written out hundreds of times", () => {
+    const { programs, r } = recorder();
+    startGround(r, groundUniforms(), "low");
+    for (const p of programs) expect(p).not.toMatch(/uvec|>>|sin\(dot/);
+  });
+  it("can be thrown away before it was painted", () => {
+    const { log, r } = recorder(), job = startGround(r, groundUniforms(), "low");
+    job.dispose();
+    job.paint();
+    expect(log).toEqual(["compile"]);
+  });
+});
+
 describe("stones and reeds", () => {
   it("a stone is closed and smooth-shaded: neighbouring faces share their corners", () => {
     for (const v of [0, 1, 2]) {
@@ -42,6 +86,14 @@ describe("stones and reeds", () => {
       expect(s.y).toBeLessThan(Math.max(s.x, s.z)); // lies flat
       expect(Array.from(g.attributes.normal!.array).every(Number.isFinite)).toBe(true);
     }
+  });
+  it("a reed closes round itself at the foot, so it stands in the bed like a stalk and not like a strip of paper", () => {
+    const g = bladeGeometry(8), p = g.attributes.position!;
+    const at = (lo: number, hi: number) => Array.from({ length: p.count }, (_, i) => i).filter((i) => p.getY(i) >= lo && p.getY(i) <= hi);
+    const size = (ids: number[], k: 0 | 2) => Math.max(...ids.map((i) => p.getComponent(i, k))) - Math.min(...ids.map((i) => p.getComponent(i, k)));
+    const foot = at(0, 0.001);
+    expect(size(foot, 0)).toBeLessThan(size(at(0.24, 0.26), 0) * 0.45); // narrow
+    expect(size(foot, 2) / size(foot, 0)).toBeGreaterThan(0.7); // and as deep as it is wide
   });
   it("a reed blade is folded along its middle, narrows to a point and leans over at the top", () => {
     const g = bladeGeometry(8);

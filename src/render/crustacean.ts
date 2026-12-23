@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { clamp } from "../sim/math";
 import type { PreyKind } from "../sim/params";
 import { goesSideways, STAND } from "../sim/crawlerLife";
+import { aboveBed } from "./bedGrid";
 import { isCrawler } from "../sim/euroSpecies";
 import { CrawlerPoser } from "./crawlerPose";
 import type { RenderCtx } from "./ctx";
@@ -503,7 +504,7 @@ export function buildCrustaceans(ctx: RenderCtx, envMap: THREE.Texture | null = 
         if (!p) posers.set(f.id, (p = new CrawlerPoser(facing)));
         p.step(f.crawl?.mode ?? "rest", facing, goesSideways(f.kind), dt);
         seen.add(f.id);
-        tmp.position.set(f.pos.x, f.pos.y - L * STAND, f.pos.z); // the model stands on y = 0
+        tmp.position.set(f.pos.x, aboveBed(ctx.sim.world, { x: f.pos.x, y: f.pos.y - L * STAND, z: f.pos.z }, 0), f.pos.z); // the model stands on y = 0
         tmp.rotation.set(0, -p.yaw, p.raise * REAR_UP);
         tmp.scale.setScalar(L);
         tmp.updateMatrix();

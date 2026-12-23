@@ -53,6 +53,16 @@ export const lakebedColor = /* glsl */ `
     g.col *= mix(1.0, clamp(dot(f.col, vec3(0.4, 0.45, 0.15)) / (vMix.z > 0.6 ? 0.1 : 0.155), 0.55, 1.6), near * 0.75);
     g.slope += f.slope * 0.35 * near;
   }
+  // closer still, where a hatchling lives: single grains of sand, or threads of algae; not on the stones
+  float grain = (1.0 - smoothstep(0.00012, 0.0005, px)) * (1.0 - smoothstep(0.3, 0.5, g.h) * vMix.x);
+  if (grain > 0.0) {
+    bool weedy = vMix.z > 0.6;
+    Ground f = groundAt(bp, bx, by, weedy ? 3.0 : 1.0, weedy ? 0.09 : 0.06, 0.6);
+    vec3 tone = f.col / (weedy ? 0.1 : 0.21);
+    g.col *= mix(vec3(1.0), clamp(mix(vec3(dot(tone, vec3(0.333))), tone, 0.35), 0.45, 1.7), grain * 0.7);
+    g.slope += f.slope * 0.5 * grain;
+    g.open *= mix(1.0, f.open, grain * 0.8);
+  }
   diffuseColor.rgb = g.col * (vColor.rgb * 2.0) * (0.78 + 0.44 * vMix.w) * mix(0.35, 1.0, g.open);
   gBedSlope = g.slope;
 }`;

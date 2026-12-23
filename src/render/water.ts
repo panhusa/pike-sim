@@ -3,6 +3,7 @@ import type { Environment } from "../sim/environment";
 import type { RenderCtx } from "./ctx";
 import type { GfxQuality, GfxStyle } from "./gfxSettings";
 import { absorptionFragment, absorptionPars, absorptionVertex, absorptionVertexPars } from "./shaders/absorption.glsl";
+import { smoothShadowPars } from "./shaders/shadow.glsl";
 import { toonFragment } from "./shaders/toon.glsl";
 import { causticFragment, causticFragmentPars, causticVertex, causticVertexPars } from "./shaders/caustics.glsl";
 import { domeFragment, domeVertex, snellFragment, snellVertex } from "./shaders/snell.glsl";
@@ -63,9 +64,11 @@ export function waterLook(env: Pick<Environment, "light" | "season" | "visibilit
 
 export const STYLISED_BANDS = 4;
 
-/** Depth fraction, quantised to `bands` flat steps when bands > 1 (same as the GLSL waterTint). */
+/** Depth fraction in `bands` flat steps with soft edges when bands > 1 (same as the GLSL waterTint). */
 export function bandDepth(t: number, bands: number): number {
-  return bands > 1 ? Math.min(Math.floor(t * bands), bands - 1) / (bands - 1) : t;
+  if (bands <= 1) return t;
+  const k = Math.min(Math.floor(t * bands), bands - 1);
+  return (k + (k < bands - 1 ? smooth(clamp01((t * bands - k - 0.7) / 0.3)) : 0)) / (bands - 1);
 }
 
 /** Water colour at a depth: shallow to deep by depth/maxDepth, smoothstepped (same as the GLSL waterTint). */
@@ -159,7 +162,7 @@ export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
   mat.customProgramCacheKey = () => baseKey + CAUSTIC_KEY;
 }
 
-const WATER_KEY = "|water3";
+const WATER_KEY = "|water4";
 
 /** Adds water-volume absorption to a built-in material. Chains any earlier onBeforeCompile (sway, tail wag). */
 export function applyWater(mat: THREE.Material, ctx: RenderCtx): void {
@@ -173,6 +176,7 @@ export function applyWater(mat: THREE.Material, ctx: RenderCtx): void {
       .replace("#include <project_vertex>", `#include <project_vertex>${absorptionVertex}`);
     let fs = shader.fragmentShader
       .replace("#include <common>", `#include <common>${absorptionVertexPars}${absorptionPars}`)
+      .replace("#include <shadowmap_pars_fragment>", smoothShadowPars)
       .replace("#include <tonemapping_fragment>", `${absorptionFragment}\n#include <tonemapping_fragment>`);
     // lit materials get the stylised toon ramp (a uniform switch, so the style changes without recompiling)
     if (fs.includes("#include <lights_fragment_end>")) fs = fs.replace("#include <opaque_fragment>", `${toonFragment}\n#include <opaque_fragment>`);

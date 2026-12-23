@@ -37,7 +37,10 @@ uniform vec3 uWaterSun; // toward the sun as refracted into the water; its lengt
 // Water colour at a depth: shallow -> deep, smoothstep over the lake's max depth.
 vec3 waterTint(float depthM) {
   float t = clamp(depthM / uWaterMaxDepth, 0.0, 1.0);
-  if (uWaterBands > 1.0) t = min(floor(t * uWaterBands), uWaterBands - 1.0) / (uWaterBands - 1.0);
+  if (uWaterBands > 1.0) { // flat steps with soft edges, as bandDepth() in water.ts
+    float k = min(floor(t * uWaterBands), uWaterBands - 1.0);
+    t = (k + step(k, uWaterBands - 1.5) * smoothstep(0.7, 1.0, t * uWaterBands - k)) / (uWaterBands - 1.0);
+  }
   return mix(uWaterShallow, uWaterDeep, t * t * (3.0 - 2.0 * t));
 }
 

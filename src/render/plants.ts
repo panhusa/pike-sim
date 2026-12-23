@@ -75,16 +75,21 @@ export function plantMaterial(ctx: RenderCtx, kind: PlantKind, m = swayMaterial(
   return m;
 }
 
-/** A leaf along +y, narrowing to a point and leaning over towards +z: two strips folded along the middle, or one flat strip. */
-function leafRibbon(width: number, height: number, rows: number, lean: number, folded = true): THREE.BufferGeometry {
+/**
+ * A leaf along +y, narrowing to a point and leaning over towards +z: two strips folded along the middle, or one flat
+ * strip. `stalk` closes the fold at the foot, as a reed's leaves do round their stem.
+ */
+function leafRibbon(width: number, height: number, rows: number, lean: number, folded = true, stalk = false): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
   for (let r = 0; r <= rows; r++) {
     const v = r / rows;
-    const half = 0.5 * width * Math.min(1, 0.55 + v * 2.2) * Math.pow(1 - v, 0.62);
+    const foot = stalk ? Math.max(0, 1 - v * 5) : 0;
+    const flat = 0.5 * width * Math.min(1, 0.55 + v * 2.2) * Math.pow(1 - v, 0.62);
+    const half = flat * (1 - 0.68 * foot);
     const z = lean * v * v;
     // folded, less so towards the tip
     for (const side of folded ? [-1, 0, 1] : [-1, 1]) {
-      pos.push(side * half, v * height, z - (side ? 0 : half * 0.75));
+      pos.push(side * half, v * height, z - (side ? 0 : half * (0.75 + 1.15 * foot)));
       uv.push(0.5 + side * 0.5, v);
     }
     if (r === rows) continue;
@@ -115,7 +120,7 @@ function tuftGeometry(rows: number, blades: number, wide = 1): THREE.BufferGeome
 }
 
 /** One reed blade, base at y = 0, tip at y = 1. */
-export const bladeGeometry = (rows: number): THREE.BufferGeometry => leafRibbon(0.05, 1, rows, 0.15);
+export const bladeGeometry = (rows: number): THREE.BufferGeometry => leafRibbon(0.05, 1, rows, 0.15, true, true);
 
 interface Frond {
   whorls: number;

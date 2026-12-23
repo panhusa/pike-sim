@@ -4,6 +4,7 @@ import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferG
 import { seededRng, type RenderCtx } from "./ctx";
 import { litterColor, litterPars } from "./shaders/litter.glsl";
 import { GridCull, InstanceCull, type CullView } from "./cull";
+import { bedSegments, groundY } from "./bedGrid";
 import { GROUND_TILE_M, GROUND, groundMix, groundUniforms, type GroundUniforms } from "./groundTextures";
 import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars, rockColor, rockFragmentPars, rockNormal, rockVertex, rockVertexPars } from "./shaders/lakebed.glsl";
 import type { World } from "../sim/world";
@@ -104,7 +105,7 @@ export function bedMaterial(ground: GroundUniforms): THREE.MeshStandardMaterial 
       .replace("#include <color_fragment>", `#include <color_fragment>${lakebedColor}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${lakebedNormal}`);
   };
-  m.customProgramCacheKey = () => "bed4";
+  m.customProgramCacheKey = () => "bed5";
   return m;
 }
 
@@ -125,9 +126,6 @@ export function rockMaterial(ground: GroundUniforms, bark = false): THREE.MeshSt
   m.customProgramCacheKey = () => "rock2" + (bark ? "b" : "");
   return m;
 }
-
-/** Height of the land as drawn: it rises out of the water, then follows the bank. A step at the edge would show the grid's squares. */
-export const landHeight = (w: World, x: number, z: number): number => Math.min(w.bankY(x, z), Math.max(0, -w.edgeDist(x, z)) * 1.4);
 
 /**
  * Where each vertex of the bed grid (`y`: its heights, seg x seg cells) lies in the ground textures, in metres. Laid
@@ -181,7 +179,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   };
 
   // Lakebed plane.
-  const seg = w.big ? Math.min(320, Math.round(w.size / 0.9)) : 160; // keep ~1 m cells on the game-size water
+  const seg = bedSegments(w);
   const g = new THREE.PlaneGeometry(w.size, w.size, seg, seg);
   g.rotateX(-Math.PI / 2);
   geos.push(g);
@@ -197,8 +195,8 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const d = w.depthAt(x, z);
-    const dry = w.shape === "river" ? d <= 0 : Math.hypot(x, z) / (w.size / 2) >= 1;
-    pos.setY(i, dry ? landHeight(w, x, z) : -d);
+    const dry = d <= 0;
+    pos.setY(i, groundY(w, x, z));
     const slope = Math.hypot(w.depthAt(x + e, z) - w.depthAt(x - e, z), w.depthAt(x, z + e) - w.depthAt(x, z - e)) / (2 * e);
     const k = groundMix(x, z, d, slope);
     if (dry) c.copy(bank);

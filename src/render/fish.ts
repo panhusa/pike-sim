@@ -1,15 +1,17 @@
 import * as THREE from "three";
 import { skinOf } from "../species/profiles";
 import type { PikeState } from "../sim/pike";
-import { yolkFrac } from "../sim/nursery";
-import { len } from "../sim/math";
 import { isArcadeOnly, type PreyKind } from "../sim/params";
+import { aboveBed } from "./bedGrid";
 import type { RenderCtx } from "./ctx";
 import { inAirWedge, seenFromAir, type CullView } from "./cull";
 import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
 import { applyCaustics, applyWater } from "./water";
-import { addTailWag, type WagUniforms } from "./fishGeometry";
+import { applySwim, poseBuffers, posedGeometry, posesChanged, withPose, writePose, type PoseBuffers } from "./fishGeometry";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
+import { GrowingModel } from "./hatchling";
+import { bodyPlan, SwimPose } from "./swim";
+import { lungeCandidate } from "../sim/lunge";
 import { goesSideways, STAND } from "../sim/crawlerLife";
 import { menaceDistance } from "../sim/hunter";
 import { CrawlerPoser, playerMode, sidewaysTurn } from "./crawlerPose";
@@ -18,13 +20,10 @@ import { isCrawler } from "../sim/euroSpecies";
 import {
   PREY_FILL,
   PREY_RIM,
-  SKINS,
-  fishColorChunk,
-  fishFragmentPars,
   fishMetalChunk,
   fishNormalChunk,
-  fishRimChunk,
   fishRoughChunk,
+  fishSkin,
   fishVertex,
   fishVertexPars,
   type FishSpecies,
@@ -35,25 +34,32 @@ export { SKINS, type FishSpecies, type SkinSpec } from "./shaders/fishSkin.glsl"
 
 /** Chains the species skin onto a standard material (after the tail wag, before applyWater). `tint` darkens it, `rim` is the rim-light gain. */
 export function applyFishSkin(mat: THREE.MeshStandardMaterial, ctx: RenderCtx, species: FishSpecies, tint: number, rim: number, fill = 0): void {
-  const spec = SKINS[species];
+  const skin = fishSkin(species, tint, rim, fill);
   const prev = mat.onBeforeCompile;
   const baseKey = mat.customProgramCacheKey();
   mat.side = THREE.DoubleSide;
+  // the skin of the fins is see-through, except on Low, where blending costs too much
+  const clear = ctx.gfx.quality !== "low";
+  mat.transparent = clear;
+  mat.forceSinglePass = true;
+  mat.userData.solid = true; // still casts a shadow (scene.ts)
+  if (clear) mat.defines = { ...mat.defines, FISH_CLEAR_FINS: "" };
   mat.onBeforeCompile = (shader, renderer) => {
     prev.call(mat, shader, renderer);
     shader.uniforms.uWaterLight = ctx.water.uWaterLight;
+    shader.uniforms.uSkin = { value: skin.numbers };
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>${fishVertexPars}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>${fishVertex}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>${fishFragmentPars}`)
-      .replace("#include <color_fragment>", `#include <color_fragment>${fishColorChunk(spec, tint, species)}`)
+      .replace("#include <common>", `#include <common>\n${skin.pars}`)
+      .replace("#include <color_fragment>", `#include <color_fragment>${skin.color}`)
       .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\n${fishRoughChunk}`)
       .replace("#include <metalnessmap_fragment>", `#include <metalnessmap_fragment>\n${fishMetalChunk}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${fishNormalChunk}`)
-      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>${fishRimChunk(spec, rim, fill)}`);
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>${skin.rim}`);
   };
-  mat.customProgramCacheKey = () => `${baseKey}|skin2:${species}:${tint}:${rim}:${fill}`;
+  mat.customProgramCacheKey = () => `${baseKey}|${skin.program}`;
 }
 
 /**
@@ -82,6 +88,9 @@ export function waterEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   return tex;
 }
 
+const STILL = { x: 0, y: 0, z: 0 };
+/** Metres from a fish's middle to its belly, for each cm of length. */
+const LOW = 0.0006;
 const MAX_PREY = 600;
 /** Game-only species are a few schools: a small instance budget keeps them cheap on phones. */
 const MAX_ARCADE_ONLY = 80;
@@ -115,8 +124,15 @@ export function fishDetails(q: RenderCtx["gfx"]["quality"]): Record<Lod, (typeof
   return q === "low" ? { near: DETAIL.low, far: DETAIL.far } : { near: DETAIL.high, far: DETAIL.low };
 }
 
-/** Stable tail-beat phase per fish id, so a fish keeps its stroke when it changes instance slot or LOD. */
-const phaseOf = (id: number): number => (((id * 2654435761) >>> 0) / 4294967296) * 20;
+/** A fish remembered between frames: how it holds itself. */
+interface Swimmer {
+  pose: SwimPose;
+  /** the frame it was last seen in */
+  seen: number;
+  /** seconds of open jaws left after a bite (predators in the lake) */
+  bite: number;
+  lastCd: number;
+}
 
 /**
  * Pike meshes (one per sim pike) and instanced prey fish. Prey come in two LODs (FISH_LOD_NEAR_M) and are dropped
@@ -125,22 +141,38 @@ const phaseOf = (id: number): number => (((id * 2654435761) >>> 0) / 4294967296)
 export function buildFish(
   ctx: RenderCtx,
   envMap: THREE.Texture = waterEnvironment(ctx.renderer),
-): { update(player: PikeState, hidePlayer?: boolean, view?: FishView): void; setTailBeat(player: PikeState): void; dispose(): void } {
-  const pikeUniforms = { uTime: ctx.uTime, uWag: { value: 0.06 }, uFreq: { value: 6 } };
-  const preyUniforms = { uTime: ctx.uTime, uWag: { value: 0.05 }, uFreq: { value: 14 } };
-  // an eel's wave runs through its whole body
-  const SNAKE = { value: 1 };
-  const snakePreyUniforms = { ...preyUniforms, uWag: { value: 0.045 }, uSnake: SNAKE };
+): { update(player: PikeState, hidePlayer?: boolean, view?: FishView): void; dispose(): void } {
+  /** every fish's pose, by id: prey and pikes number separately */
+  const preySwim = new Map<number, Swimmer>();
+  const pikeSwim = new Map<number, Swimmer>();
+  let frame = 0;
+  let lastTime = ctx.uTime.value;
+  const swimmer = (all: Map<number, Swimmer>, id: number, species: FishSpecies): Swimmer => {
+    let w = all.get(id);
+    if (!w) all.set(id, (w = { pose: new SwimPose(id, bodyPlan(species)), seen: frame, bite: 0, lastCd: 0 }));
+    w.seen = frame;
+    return w;
+  };
+  const forget = (all: Map<number, Swimmer>): void => {
+    for (const [id, w] of all) if (frame - w.seen > 120) all.delete(id);
+  };
   const preyMeshes = new Map<PreyKind, Record<Lod, THREE.InstancedMesh>>();
-  const pikeMeshes = new Map<number, THREE.Mesh>();
+  interface PikeBody {
+    mesh: THREE.Mesh;
+    poses: PoseBuffers;
+    /** its models with its own pose, by detail */
+    models: Partial<Record<Lod, THREE.BufferGeometry>>;
+    /** a person's fish hatches and grows up: its near model follows */
+    growing: GrowingModel | null;
+  }
+  const pikeBodies = new Map<number, PikeBody>();
   const tmp = new THREE.Object3D();
   const fishMats: THREE.MeshStandardMaterial[] = [];
   const details = fishDetails(ctx.gfx.quality);
   // humans are drawn as their species (the start screen's Species), rival pike always as pike
   const humanSkin = skinOf(ctx.sim.settings.species) as FishSpecies;
   // a crayfish or crab player is drawn with the crustacean model (vertex colours, no tail wag or outline)
-  // a snake-like player: the player's own beat (setTailBeat), through the whole body
-  const humanUniforms = ANATOMY[humanSkin]?.snake ? { ...pikeUniforms, uSnake: SNAKE } : pikeUniforms;
+  const humanSnake = !!ANATOMY[humanSkin]?.snake;
   const humanCrawler = humanSkin !== "pike" && isCrawler(ctx.sim.p.prey[humanSkin as PreyKind]);
   const crawlerGeo = humanCrawler ? crustaceanGeometryFor(humanSkin, "hero") : null;
   /** the crawler player's leg swing and pose, and how far a crab is turned side on */
@@ -160,24 +192,19 @@ export function buildFish(
   const pikeGeo = { hero: crawlerGeo ?? buildFishModel(humanSkin, DETAIL.hero), rival: buildFishModel("pike", DETAIL.high), rivalFar: buildFishModel("pike", details.far) };
   const humanGeo = crawlerGeo ?? (humanSkin === "pike" ? pikeGeo.rival : buildFishModel(humanSkin, DETAIL.high));
   // stylised outlines (camera layer OUTLINE_LAYER); fish geometry is unit length, so thickness is a body-length share
-  const pikeOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: pikeUniforms, instanced: false });
-  const humanOutline = humanUniforms === pikeUniforms ? pikeOutline : outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: humanUniforms, instanced: false });
-  const preyOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: preyUniforms, instanced: true });
-  const snakeOutline = outlineMaterial(ctx, OUTLINE_FRAC, { uniforms: snakePreyUniforms, instanced: true });
+  const fishOutline = outlineMaterial(ctx, OUTLINE_FRAC, "fish");
+  const snakeOutline = outlineMaterial(ctx, OUTLINE_FRAC, "snake");
   const preyOutlines = new Map<PreyKind, Record<Lod, THREE.InstancedMesh>>();
-  const phaseAttrs = new Map<PreyKind, Record<Lod, THREE.InstancedBufferAttribute>>();
+  const preyPoses = new Map<PreyKind, Record<Lod, PoseBuffers>>();
 
-  // shadows wag with their fish
-  const depthFor = (u: WagUniforms, instanced: boolean): THREE.MeshDepthMaterial => {
+  // shadows swim with their fish
+  const depthFor = (snake: boolean): THREE.MeshDepthMaterial => {
     const m = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
-    addTailWag(m, u, instanced);
-    m.customProgramCacheKey = () => (instanced ? "preydepth" : "pikedepth");
+    applySwim(m, snake);
     return m;
   };
-  const pikeDepth = depthFor(pikeUniforms, false);
-  const humanDepth = humanUniforms === pikeUniforms ? pikeDepth : depthFor(humanUniforms, false);
-  const preyDepth = depthFor(preyUniforms, true);
-  const snakeDepth = depthFor(snakePreyUniforms, true);
+  const fishDepth = depthFor(false);
+  const snakeDepth = depthFor(true);
 
   const maxFor = (kind: PreyKind): number => (isArcadeOnly(ctx.sim.p.prey[kind]) ? MAX_ARCADE_ONLY : MAX_PREY);
   const crustaceans = buildCrustaceans(ctx, envMap);
@@ -188,27 +215,26 @@ export function buildFish(
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
     fishMats.push(mat);
     const snake = !!ANATOMY[kind].snake;
-    addTailWag(mat, snake ? snakePreyUniforms : preyUniforms, true);
+    applySwim(mat, snake);
     applyFishSkin(mat, ctx, kind, 1, PREY_RIM, PREY_FILL);
     applyCaustics(mat, ctx);
     applyWater(mat, ctx);
     const meshes = {} as Record<Lod, THREE.InstancedMesh>;
     const hulls = {} as Record<Lod, THREE.InstancedMesh>;
-    const phases = {} as Record<Lod, THREE.InstancedBufferAttribute>;
+    const poses = {} as Record<Lod, PoseBuffers>;
     for (const lod of LODS) {
       // both LODs share the material: one shader program per species, as before
-      const g = buildFishModel(kind, details[lod]);
-      phases[lod] = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1);
-      g.setAttribute("aPhase", phases[lod]);
+      poses[lod] = poseBuffers(cap);
+      const g = withPose(buildFishModel(kind, details[lod]), poses[lod]);
       const mesh = new THREE.InstancedMesh(g, mat, cap);
       mesh.name = `${kind} ${lod}`;
       mesh.frustumCulled = false;
       mesh.castShadow = mesh.receiveShadow = true;
-      mesh.customDepthMaterial = snake ? snakeDepth : preyDepth;
+      mesh.customDepthMaterial = snake ? snakeDepth : fishDepth;
       mesh.count = 0;
       meshes[lod] = mesh;
       ctx.scene.add(mesh);
-      const hull = new THREE.InstancedMesh(g, snake ? snakeOutline : preyOutline, cap);
+      const hull = new THREE.InstancedMesh(g, snake ? snakeOutline : fishOutline, cap);
       hull.name = `${kind} ${lod} outline`;
       hull.instanceMatrix = mesh.instanceMatrix; // same placements as the fish
       hull.frustumCulled = false;
@@ -219,103 +245,97 @@ export function buildFish(
     }
     preyMeshes.set(kind, meshes);
     preyOutlines.set(kind, hulls);
-    phaseAttrs.set(kind, phases);
+    preyPoses.set(kind, poses);
   }
 
-  // yolk sac: a translucent amber ellipsoid under the head of a hatchling (child of the pike mesh, so unit-length coordinates)
-  const yolkGeo = new THREE.SphereGeometry(1, 14, 10);
-  const yolkMat = new THREE.MeshStandardMaterial({ color: 0xe8b84a, emissive: 0x5a3a08, roughness: 0.3, transparent: true, opacity: 0.75 });
-  const yolkSacs = new Map<number, THREE.Mesh>();
-
   /** isPlayer: the local player (hero detail); human: any player's pike (player colouring, not the darker rival tint). */
-  const ensurePike = (pk: PikeState, isPlayer: boolean, human = isPlayer): THREE.Mesh => {
-    let m = pikeMeshes.get(pk.id);
-    if (!m && human && crawlerGeo) {
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05, envMap, envMapIntensity: 1 });
-      fishMats.push(mat);
-      applyShell(mat, ctx, crawlerShell);
-      applyCaustics(mat, ctx);
-      applyWater(mat, ctx);
-      m = new THREE.Mesh(crawlerGeo, mat);
-      m.castShadow = m.receiveShadow = true;
-      m.name = isPlayer ? "player crawler" : "crawler";
-      m.rotation.order = "YZX";
-      m.frustumCulled = false;
-      pikeMeshes.set(pk.id, m);
-      ctx.scene.add(m);
-    }
-    if (!m) {
-      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
-      fishMats.push(mat);
-      addTailWag(mat, human ? humanUniforms : pikeUniforms, false);
+  const ensurePike = (pk: PikeState, isPlayer: boolean, human = isPlayer): PikeBody => {
+    const known = pikeBodies.get(pk.id);
+    if (known) return known;
+    const poses = poseBuffers(1);
+    const crawler = human && crawlerGeo;
+    const snake = human && humanSnake;
+    const mat = new THREE.MeshStandardMaterial(crawler ? { vertexColors: true, roughness: 0.45, metalness: 0.05, envMap, envMapIntensity: 1 } : { color: 0xffffff, roughness: 0.4, metalness: 0.15, envMap, envMapIntensity: 1 });
+    fishMats.push(mat);
+    if (crawler) applyShell(mat, ctx, crawlerShell);
+    else {
+      applySwim(mat, snake);
       applyFishSkin(mat, ctx, human ? humanSkin : "pike", human ? 1 : RIVAL_TINT, 0);
-      applyCaustics(mat, ctx);
-      applyWater(mat, ctx);
-      m = new THREE.Mesh(isPlayer ? pikeGeo.hero : human ? humanGeo : pikeGeo.rival, mat);
-      m.name = isPlayer ? "player pike" : "pike";
-      m.rotation.order = "YZX";
-      m.frustumCulled = false;
-      m.castShadow = m.receiveShadow = true;
-      m.customDepthMaterial = human ? humanDepth : pikeDepth;
-      const hull = new THREE.Mesh(m.geometry, human ? humanOutline : pikeOutline);
+    }
+    applyCaustics(mat, ctx);
+    applyWater(mat, ctx);
+    const growing = human && !crawler ? new GrowingModel(humanSkin, isPlayer ? DETAIL.hero : DETAIL.high, poses, isPlayer ? pikeGeo.hero : humanGeo) : null;
+    const models: PikeBody["models"] = crawler ? { near: crawler } : { near: growing?.geometry ?? posedGeometry(pikeGeo.rival, poses), ...(isPlayer || (human && humanSkin !== "pike") ? {} : { far: posedGeometry(pikeGeo.rivalFar, poses) }) };
+    const mesh = new THREE.Mesh(models.near!, mat);
+    mesh.name = crawler ? (isPlayer ? "player crawler" : "crawler") : isPlayer ? "player pike" : "pike";
+    mesh.rotation.order = "YZX";
+    mesh.frustumCulled = false;
+    mesh.castShadow = mesh.receiveShadow = true;
+    if (!crawler) {
+      mesh.customDepthMaterial = snake ? snakeDepth : fishDepth;
+      const hull = new THREE.Mesh(mesh.geometry, snake ? snakeOutline : fishOutline);
       hull.name = "pike outline";
       hull.layers.set(OUTLINE_LAYER);
       hull.frustumCulled = false;
-      m.add(hull);
-      pikeMeshes.set(pk.id, m);
-      ctx.scene.add(m);
+      mesh.add(hull);
     }
-    return m;
+    const body = { mesh, poses, models, growing };
+    pikeBodies.set(pk.id, body);
+    ctx.scene.add(mesh);
+    return body;
+  };
+
+  /** How a pike (rival, tyrant or player) holds itself this frame. */
+  const posePike = (pk: PikeState, body: PikeBody, isPlayer: boolean, species: FishSpecies, dt: number): SwimPose => {
+    const w = swimmer(pikeSwim, pk.id, species);
+    const L = pk.lengthCm / 100;
+    // it gathers itself when something is within reach; looked up a few times a second, it takes as long to coil
+    if (frame % 8 === pk.id % 8) w.lastCd = pk.speed < 1.2 * L && pk.burstCooldown <= 0 && (isPlayer ? lungeCandidate(ctx.sim, pk) !== null : pk.ai?.mode === "hunt" && pk.ai.targetId !== null) ? 1 : 0;
+    const lunge = pk.burstTimeLeft > 0 && !pk.flick;
+    w.pose.step({ speed: pk.speed, yaw: pk.yaw, pitch: pk.pitch, lengthM: L, dt, aim: w.lastCd, lunge, alarm: pk.ai?.mode === "flee" ? 1 : 0, exact: true });
+    writePose(body.poses, 0, w.pose);
+    posesChanged(body.poses);
+    return w.pose;
   };
 
   return {
-    /** Tail beat follows the player's swimming speed. */
-    setTailBeat(player) {
-      const L = player.lengthCm / 100;
-      pikeUniforms.uFreq.value = 3 + 9 * Math.min(1, player.speed / (L * 4));
-      pikeUniforms.uWag.value = 0.04 + 0.08 * Math.min(1, player.speed / (L * 3));
-    },
     update(player, hidePlayer = false, view) {
       // reflections dim with the light in the water (night, depth)
       const envI = 0.25 + 0.95 * ctx.water.uWaterLight.value;
       for (const m of fishMats) m.envMapIntensity = envI;
-      for (const m of pikeMeshes.values()) m.visible = false; // a pike that left the lake (the tyrant) is no longer listed
+      for (const b of pikeBodies.values()) b.mesh.visible = false; // a pike that left the lake (the tyrant) is no longer listed
+      frame++;
+      const dt = Math.min(0.1, Math.max(0, ctx.uTime.value - lastTime));
+      lastTime = ctx.uTime.value;
       // the Old Tyrant (game boss) glows a dull red while the fight is on
       const ty = ctx.sim.tyrant;
       const tyrantId = ty ? (ty.outcome ? null : ty.id) : ctx.sim.tyrantSeenId;
       for (const pk of ctx.sim.pikes) {
-        const mesh = ensurePike(pk, pk === player, pk === player || ctx.sim.isHuman(pk));
+        const human = pk === player || ctx.sim.isHuman(pk);
+        const body = ensurePike(pk, pk === player, human);
+        const { mesh } = body;
         mesh.visible = pk.alive && !(hidePlayer && pk === player);
         (mesh.material as THREE.MeshStandardMaterial).emissive.setHex(pk.id === tyrantId ? TYRANT_GLOW : 0x000000);
-        mesh.position.set(pk.pos.x, pk.pos.y, pk.pos.z);
-        mesh.rotation.set(0, -pk.yaw, pk.pitch);
+        mesh.position.set(pk.pos.x, aboveBed(ctx.sim.world, pk.pos, pk.lengthCm * LOW), pk.pos.z);
+        mesh.scale.setScalar(pk.lengthCm / 100);
         if (crawlerGeo && mesh.geometry === crawlerGeo) {
           if (pk === player) poseCrawler(pk);
-          mesh.position.y -= (pk.lengthCm / 100) * STAND; // the model stands on y = 0
+          mesh.position.y = aboveBed(ctx.sim.world, { x: pk.pos.x, y: pk.pos.y - (pk.lengthCm / 100) * STAND, z: pk.pos.z }, 0); // the model stands on y = 0
           mesh.rotation.set(0, -(pk.yaw + sideOn), pk.pitch + crawlerPoser.raise * REAR_UP);
-        }
-        mesh.scale.setScalar(pk.lengthCm / 100);
-        if (mesh.geometry !== pikeGeo.hero && !(humanSkin !== "pike" && ctx.sim.isHuman(pk))) {
-          // rival pike: coarse model when far, never hidden by distance (three's compile() traverses hidden meshes too,
-          // so the start-up shader compile does not depend on this)
-          const geo = pk === player || fishLod(pk.pos, pk.lengthCm, view) === "near" ? pikeGeo.rival : pikeGeo.rivalFar;
-          mesh.geometry = geo;
-          (mesh.children[0] as THREE.Mesh).geometry = geo;
-        }
-        const yolk = ctx.sim.isHuman(pk) ? yolkFrac(pk.lengthCm) : 0;
-        let sac = yolkSacs.get(pk.id);
-        if (yolk > 0 && !sac) {
-          sac = new THREE.Mesh(yolkGeo, yolkMat);
-          sac.frustumCulled = false;
-          mesh.add(sac);
-          yolkSacs.set(pk.id, sac);
-        }
-        if (sac) {
-          sac.visible = yolk > 0;
-          sac.position.set(0.2, -0.045, 0);
-          sac.scale.set(0.16 * (0.4 + 0.6 * yolk), 0.07 * (0.4 + 0.6 * yolk), 0.06 * (0.4 + 0.6 * yolk));
+        } else {
+          const pose = posePike(pk, body, pk === player, human ? humanSkin : "pike", dt);
+          body.growing?.grow(pk.lengthCm);
+          mesh.rotation.set(pose.roll, -pk.yaw, pk.pitch);
+          if (body.models.far) {
+            // rival pike: coarse model when far, never hidden by distance (three's compile() traverses hidden meshes too,
+            // so the start-up shader compile does not depend on this)
+            const geo = fishLod(pk.pos, pk.lengthCm, view) === "near" ? body.models.near! : body.models.far;
+            mesh.geometry = geo;
+            (mesh.children[0] as THREE.Mesh).geometry = geo;
+          }
         }
       }
+      const river = ctx.sim.world.shape === "river";
       const counts = new Map<PreyKind, number>(); // per kind, near + far together (the instance budget)
       const slots = { near: new Map<PreyKind, number>(), far: new Map<PreyKind, number>() };
       for (const f of ctx.sim.prey) {
@@ -328,16 +348,28 @@ export function buildFish(
         const mesh = preyMeshes.get(f.kind)![lod];
         const i = slots[lod].get(f.kind) ?? 0;
         slots[lod].set(f.kind, i + 1);
-        const sp = len(f.vel);
-        const yaw = sp > 0.01 ? Math.atan2(f.vel.z, f.vel.x) : 0;
-        const pitch = sp > 0.01 ? Math.asin(Math.max(-1, Math.min(1, f.vel.y / sp))) : 0;
-        tmp.position.set(f.pos.x, f.pos.y, f.pos.z);
+        const w = swimmer(preySwim, f.id, f.kind as FishSpecies);
+        const L = f.lengthCm / 100;
+        // through the water: a river fish holding its place swims against the current all the while
+        const c = river ? ctx.sim.world.currentAt(f.pos.x, f.pos.y, f.pos.z) : STILL;
+        const vx = f.vel.x - c.x, vz = f.vel.z - c.z;
+        const sp = Math.hypot(vx, f.vel.y, vz);
+        // a predator's bite: its cooldown has just been set again
+        const cd = f.strikeCd ?? 0;
+        w.bite = cd > w.lastCd + 0.5 ? 0.25 : Math.max(0, w.bite - dt);
+        w.lastCd = cd;
+        w.pose.step({ speed: sp, yaw: Math.atan2(vz, vx), pitch: sp > 1e-4 ? Math.asin(Math.max(-1, Math.min(1, f.vel.y / sp))) : 0, lengthM: L, dt, alarm: f.fleeTime > 0 ? 1 : f.alert * 0.5, lunge: w.bite > 0 });
+        tmp.position.set(f.pos.x, aboveBed(ctx.sim.world, f.pos, f.lengthCm * LOW), f.pos.z);
         tmp.rotation.order = "YZX";
-        tmp.rotation.set(0, -yaw, pitch);
-        tmp.scale.setScalar(f.lengthCm / 100);
+        tmp.rotation.set(w.pose.roll, -w.pose.heading, w.pose.pitch);
+        tmp.scale.setScalar(L);
         tmp.updateMatrix();
         mesh.setMatrixAt(i, tmp.matrix);
-        phaseAttrs.get(f.kind)![lod].setX(i, phaseOf(f.id));
+        writePose(preyPoses.get(f.kind)![lod], i, w.pose);
+      }
+      if (frame % 60 === 0) {
+        forget(preySwim);
+        forget(pikeSwim);
       }
       crustaceans.update(view);
       for (const [kind, meshes] of preyMeshes) {
@@ -345,25 +377,24 @@ export function buildFish(
           const mesh = meshes[lod];
           mesh.count = slots[lod].get(kind) ?? 0;
           mesh.instanceMatrix.needsUpdate = true;
-          phaseAttrs.get(kind)![lod].needsUpdate = true;
+          posesChanged(preyPoses.get(kind)![lod]);
           preyOutlines.get(kind)![lod].count = mesh.count;
         }
       }
     },
     dispose() {
       crustaceans.dispose();
-      for (const m of pikeMeshes.values()) {
-        ctx.scene.remove(m);
-        (m.material as THREE.Material).dispose();
+      for (const { mesh, models } of pikeBodies.values()) {
+        ctx.scene.remove(mesh);
+        (mesh.material as THREE.Material).dispose();
+        if (mesh.geometry !== crawlerGeo) for (const g of Object.values(models)) g.dispose();
       }
-      yolkGeo.dispose();
-      yolkMat.dispose();
       pikeGeo.hero.dispose();
       pikeGeo.rival.dispose();
       pikeGeo.rivalFar.dispose();
       if (humanGeo !== pikeGeo.rival && humanGeo !== pikeGeo.hero) humanGeo.dispose();
       envMap.dispose();
-      for (const m of [pikeDepth, humanDepth, preyDepth, snakeDepth, pikeOutline, humanOutline, preyOutline, snakeOutline]) m.dispose();
+      for (const m of [fishDepth, snakeDepth, fishOutline, snakeOutline]) m.dispose();
       for (const h of preyOutlines.values()) ctx.scene.remove(h.near, h.far); // geometry and matrix belong to the fish meshes
       for (const ms of preyMeshes.values()) {
         for (const m of [ms.near, ms.far]) {

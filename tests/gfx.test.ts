@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GFX, autoQuality, initialGfx, loadGfx, saveGfx, warmTargets, backgroundWarm, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
-import { CAMERA_MODES, CameraRig, chaseDistance, type CameraMode } from "../src/render/camera";
-import { absorptionColor, causticStrength, goldenHour, refractedSun, sunDirection, waterLook } from "../src/render/water";
+import { CAMERA_MODES, CameraRig, type CameraMode } from "../src/render/camera";
+import { drawnBedY } from "../src/render/bedGrid";
+import { absorptionColor, bandDepth, causticStrength, goldenHour, refractedSun, sunDirection, waterLook } from "../src/render/water";
 import { nearFade, plantCounts, tuftCount } from "../src/render/plants";
 import * as THREE from "three";
 import { SKINS, applyFishSkin, type FishSpecies } from "../src/render/fish";
@@ -12,7 +13,7 @@ import { defaultParams } from "../src/sim/params";
 import { burstsFromEvents, particleCounts } from "../src/render/particles";
 import type { SimEvent } from "../src/sim/simulation";
 import { gradeFor, pixelRatioFor } from "../src/render/post";
-import { shaftCount } from "../src/render/water";
+import { shaftCount, STYLISED_BANDS } from "../src/render/water";
 import { buildShafts, buildWater, createWaterUniforms } from "../src/render/water";
 import { CULL_STEP, GridCull, InstanceCull, cullView, fogCullRadius, inAirWedge, seenFromAir, trianglesOf } from "../src/render/cull";
 import { FISH_LOD_NEAR_M, buildFish, fishLod } from "../src/render/fish";
@@ -20,7 +21,7 @@ import { buildPlants, plantModels } from "../src/render/plants";
 import { buildTerrain } from "../src/render/terrain";
 import { buildExtras } from "../src/render/extras";
 import { buildAbove } from "../src/render/above";
-import { setOutlinesVisible } from "../src/render/outline";
+import { outlineMaterial, setOutlinesVisible } from "../src/render/outline";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import { Simulation, placePlayerNearPrey } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
@@ -96,14 +97,6 @@ describe("initialGfx", () => {
     expect(initialGfx(chosen, true)).toEqual(chosen);
     expect(initialGfx(chosen, false)).toEqual(chosen);
     expect(initialGfx(DEFAULT_GFX, false)).toEqual({ ...DEFAULT_GFX, quality: "ultra" });
-  });
-});
-
-describe("chaseDistance", () => {
-  it("has a 0.6 m floor and scales 3.5 BL", () => {
-    expect(chaseDistance(10)).toBe(0.6);
-    expect(chaseDistance(22)).toBeCloseTo(0.77, 5);
-    expect(chaseDistance(95)).toBeCloseTo(3.325, 5);
   });
 });
 
@@ -300,15 +293,45 @@ describe("fish model v2 and skins", () => {
     expect(SKINS.roach.metal).toBeGreaterThan(0.5);
     expect(SKINS.rudd.fins).toHaveLength(6);
   });
-  it("material cache key differs by tint and by species", () => {
-    const key = (sp: FishSpecies, tint: number) => {
+  it("fish built alike share one shader program and differ only in their numbers", () => {
+    const skin = (sp: FishSpecies, tint = 1) => {
       const m = new THREE.MeshStandardMaterial();
-      applyFishSkin(m, {} as never, sp, tint, 0);
-      return m.customProgramCacheKey();
+      applyFishSkin(m, { gfx: { quality: "high" }, water: { uWaterLight: { value: 1 } } } as never, sp, tint, 0.2, 0.1);
+      const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: ["common", "color_fragment", "roughnessmap_fragment", "metalnessmap_fragment", "normal_fragment_maps", "emissivemap_fragment"].map((k) => `#include <${k}>`).join("\n") };
+      m.onBeforeCompile(shader as never, null as never);
+      return { key: m.customProgramCacheKey(), text: shader.fragmentShader, numbers: Array.from(shader.uniforms.uSkin!.value as Float32Array) };
     };
-    expect(key("pike", 1)).not.toBe(key("pike", 0.55));
-    expect(key("pike", 1)).not.toBe(key("perch", 1));
-    expect(key("pike", 1)).toBe(key("pike", 1));
+    const all = (Object.keys(SKINS) as FishSpecies[]).map((sp) => skin(sp));
+    for (const a of all) {
+      for (const b of all) expect(a.key === b.key).toBe(a.text === b.text); // one key, one text: never the wrong shader
+      expect(a.numbers.every(Number.isFinite)).toBe(true);
+      expect(a.text).toContain(`uniform vec4 uSkin[${a.numbers.length / 4}]`);
+    }
+    expect(new Set(all.map((a) => a.key)).size).toBeLessThanOrEqual(9);
+    const [roach, rudd, pike, rival] = [skin("roach"), skin("rudd"), skin("pike"), skin("pike", 0.55)];
+    expect(roach.key).toBe(rudd.key);
+    expect(roach.numbers).not.toEqual(rudd.numbers);
+    expect(pike.key).toBe(rival.key);
+    expect(pike.numbers).not.toEqual(rival.numbers);
+    expect(pike.key).not.toBe(roach.key);
+  });
+  it("outlines of any thickness share one program; a fish's and a snake's do not", () => {
+    const ctx = { water: createWaterUniforms(8), gfx: { quality: "high", style: "stylised" } } as never;
+    const key = (t: number, swims?: "fish" | "snake") => outlineMaterial(ctx, t, swims).customProgramCacheKey();
+    expect(key(0.01)).toBe(key(0.02));
+    expect(new Set([key(0.01), key(0.01, "fish"), key(0.01, "snake")]).size).toBe(3);
+  });
+  it("fins are see-through from High up; on Low they are cut out, which costs no blending; both cast shadows", () => {
+    const skin = (quality: string) => {
+      const m = new THREE.MeshStandardMaterial();
+      applyFishSkin(m, { gfx: { quality } } as never, "roach", 1, 0);
+      return m;
+    };
+    expect(skin("high").transparent).toBe(true);
+    expect(skin("ultra").transparent).toBe(true);
+    expect(skin("low").transparent).toBe(false);
+    for (const q of ["low", "high"]) expect(skin(q).userData.solid).toBe(true);
+    expect(skin("high").defines).not.toEqual(skin("low").defines); // so they do not share a program
   });
 });
 
@@ -339,6 +362,23 @@ describe("crustacean models", () => {
   });
   it("only the signal crayfish carries the pale mark on its claws", () => {
     expect(kinds.filter((k) => LOOKS[k]!.signal)).toEqual(["signalCrayfish"]);
+  });
+});
+
+describe("the outlined style's water", () => {
+  it("lies in flat bands with soft edges: no hard ring round the camera", () => {
+    const at = (i: number): number => bandDepth(i / 1000, STYLISED_BANDS);
+    let jump = 0, flat = 0;
+    for (let i = 1; i <= 1000; i++) {
+      const d = at(i) - at(i - 1);
+      expect(d).toBeGreaterThanOrEqual(0);
+      jump = Math.max(jump, d);
+      if (d < 1e-9) flat++;
+    }
+    expect([at(0), at(1000)]).toEqual([0, 1]);
+    expect(jump).toBeLessThan(0.02);
+    expect(flat).toBeGreaterThan(550); // still bands, not a slope
+    expect(bandDepth(0.37, 0)).toBe(0.37);
   });
 });
 
@@ -374,6 +414,40 @@ describe("camera rig", () => {
     for (let i = 0; i < 120; i++) rig.update(pike, { yaw: 0, pitch: 0 }, world, 1 / 60);
     return cam.position.distanceTo(new THREE.Vector3(0, -2, 0));
   };
+  /** The fish's length on the screen as a share of the picture's width, and where its middle lies (-1..1). */
+  const framed = (aspect: number, cm: number, y: (floor: number) => number) => {
+    const cam = new THREE.PerspectiveCamera(aspect < 1 ? 75 : 65, aspect, 0.001, 100);
+    const rig = new CameraRig(cam), L = cm / 100, at = { x: 0, y: y(world.bottomY(0, 0)), z: 0 };
+    for (let i = 0; i < 200; i++) rig.update({ pos: at, yaw: 0, pitch: 0, speed: L, lengthCm: cm, burstTimeLeft: 0 } as never, { yaw: 0, pitch: 0 }, world, 1 / 60);
+    cam.updateMatrixWorld();
+    const [nose, mid, tail] = [0.5, 0, -0.5].map((t) => new THREE.Vector3(t * L, at.y, 0).project(cam));
+    return { share: Math.hypot((nose!.x - tail!.x) / 2, (nose!.y - tail!.y) / 2 / aspect), mid: mid!, cam };
+  };
+  it("the chase camera shows the player's fish large enough to look at, at every size, by the bed and under the surface", () => {
+    for (const cm of [1.2, 4, 12, 22, 60, 110])
+      for (const y of [(floor: number) => floor + Math.max(0.03, cm * 0.004), () => -Math.max(0.03, cm * 0.004), () => -1.5]) {
+        const wide = framed(16 / 9, cm, y), tall = framed(9 / 19, cm, y);
+        expect(wide.share, `${cm} cm at ${y(world.bottomY(0, 0)).toFixed(2)} m, landscape`).toBeGreaterThan(0.11);
+        expect(wide.share).toBeLessThan(0.25);
+        expect(tall.share, `${cm} cm, phone`).toBeGreaterThan(0.25);
+        expect(tall.share).toBeLessThan(0.55);
+        for (const v of [wide, tall]) expect(Math.hypot(v.mid.x, v.mid.y)).toBeLessThan(0.45);
+      }
+  });
+  it("the camera never goes below the bed as drawn, or out of the water, however small the fish", () => {
+    for (const shape of ["lake", "river"] as MapShape[]) {
+      const w = new World(defaultParams.world, 2, shape, true);
+      for (let k = 0; k < 1500; k++) {
+        const a = k * 2.4, r = Math.sqrt((k + 0.5) / 1500) * (w.size / 2 - 1.5), x = Math.cos(a) * r, z = Math.sin(a) * r;
+        if (!w.inWater(x, z)) continue;
+        const cam = new THREE.PerspectiveCamera(65, 16 / 9), rig = new CameraRig(cam);
+        rig.update({ pos: { x, y: w.bottomY(x, z) + 0.02, z }, yaw: k, pitch: 0, speed: 0, lengthCm: 1.2, burstTimeLeft: 0 } as never, { yaw: 0, pitch: 0 }, w, 1 / 60);
+        const p = cam.position;
+        expect(p.y, `${shape} ${x.toFixed(1)} ${z.toFixed(1)}`).toBeGreaterThan(Math.min(-0.03, drawnBedY(w, p.x, p.z) + 0.004));
+        expect(p.y).toBeLessThan(-0.01);
+      }
+    }
+  });
   it("close is nearer than chase, chase nearer than wide", () => {
     expect(dist("close")).toBeLessThan(dist("chase"));
     expect(dist("chase")).toBeLessThan(dist("wide"));
@@ -388,7 +462,7 @@ describe("camera rig", () => {
     };
     const calm = run(0);
     expect(run(1).distanceTo(new THREE.Vector3(0, -2, 0))).toBeGreaterThan(calm.distanceTo(new THREE.Vector3(0, -2, 0)) * 1.15);
-    expect(calm.y).toBeGreaterThan(-2 + 0.15); // looking down on the back
+    expect(calm.y).toBeGreaterThan(-2 + 0.25 * calm.distanceTo(new THREE.Vector3(0, -2, 0))); // looking down on the back
     expect(Math.abs(calm.z)).toBeGreaterThan(0.1); // off to one side, not dead behind
   });
   it("cycles through every mode and back", () => {
@@ -480,12 +554,11 @@ describe("post chain and quality", () => {
 describe("stylised style", () => {
   const env = { light: 0.8, season: "summer" as const, visibilityM: 4 };
   const lum = (c: [number, number, number]): number => Math.round((0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) * 1000);
-  it("stylised absorption takes at most 4 flat depth bands", () => {
+  it("stylised absorption lies in 4 flat depth bands", () => {
     const look = waterLook(env, "stylised");
-    const seen = new Set<number>();
-    for (let d = 0; d <= 8; d += 0.05) seen.add(lum(absorptionColor(d, look, 8)));
-    expect(seen.size).toBeLessThanOrEqual(4);
-    expect(seen.size).toBeGreaterThan(1);
+    const seen = new Map<number, number>();
+    for (let d = 0; d <= 8; d += 0.05) seen.set(lum(absorptionColor(d, look, 8)), (seen.get(lum(absorptionColor(d, look, 8))) ?? 0) + 1);
+    expect([...seen.values()].filter((n) => n >= 10)).toHaveLength(4); // the flats; the rest are their soft edges
   });
   it("realistic absorption stays a smooth gradient", () => {
     const look = waterLook(env, "realistic");

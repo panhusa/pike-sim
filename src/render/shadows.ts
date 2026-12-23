@@ -8,6 +8,9 @@ import type { CullView } from "./cull";
 /** The sun casts a real shadow map (High and Ultra, realistic); the decals below are then not drawn. */
 export const sunShadows = (g: Pick<GfxSettings, "quality" | "style">): boolean => g.quality !== "low" && g.style === "realistic";
 
+/** Half the width (m) of the square of water the sun's shadow map covers. A tiny fish sees little water, and that from close by: less of it, finer shadows. */
+export const shadowHalfM = (lengthCm: number): number => (lengthCm < 3.5 ? 5 : lengthCm < 9 ? 8 : 13);
+
 /** One soft shadow on the lakebed: an ellipse centred on (x, z), `len` along `yaw`, `wid` across. */
 export interface ShadowSpot {
   x: number;

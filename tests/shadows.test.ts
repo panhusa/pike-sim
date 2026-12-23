@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, plantShadows, fishShadow, logShadows, shadowStrength, sunShadows } from "../src/render/shadows";
+import { BOAT_SHADOW_REACH_M, MAX_SHADOWS, MIN_SHADOW_CM, SHADOW_REACH_M, boatShadow, buildShadows, plantShadows, fishShadow, logShadows, shadowHalfM, shadowStrength, sunShadows } from "../src/render/shadows";
+import { smoothShadowPars } from "../src/render/shaders/shadow.glsl";
 import { createWaterUniforms } from "../src/render/water";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import type { GfxSettings } from "../src/render/gfxSettings";
@@ -151,5 +152,24 @@ describe("buildShadows", () => {
     expect(mesh.count).toBe(0);
     expect(all).toBeGreaterThan(0);
     sh.dispose();
+  });
+});
+
+describe("sun shadows", () => {
+  it("are smoothed without the per-pixel dots three.js leaves in a wide soft edge", () => {
+    const three = THREE.ShaderChunk.shadowmap_pars_fragment;
+    const sunPart = (chunk: string): string => chunk.slice(chunk.indexOf("float getShadow("), chunk.indexOf("float getShadow(") + 1800); // lamps with a cube map come later
+    expect(sunPart(three)).toContain("interleavedGradientNoise( gl_FragCoord.xy )"); // what is replaced is still there in this version
+    expect(sunPart(smoothShadowPars)).not.toContain("interleavedGradientNoise( gl_FragCoord.xy )");
+    expect(smoothShadowPars.split("float getShadow(").length).toBe(three.split("float getShadow(").length);
+    expect((smoothShadowPars.match(/[{}]/g) ?? []).length % 2).toBe(0);
+  });
+  it("cover less water, and so are finer, round a tiny fish", () => {
+    expect(shadowHalfM(60)).toBe(13);
+    expect(shadowHalfM(22)).toBe(13);
+    expect(shadowHalfM(1.2)).toBeLessThan(6);
+    const steps = new Set(Array.from({ length: 300 }, (_, i) => shadowHalfM(1 + i * 0.1)));
+    expect(steps.size).toBeLessThanOrEqual(4); // in a few steps: each change moves every shadow edge a little
+    for (let cm = 1; cm < 60; cm += 0.5) expect(shadowHalfM(cm + 0.5)).toBeGreaterThanOrEqual(shadowHalfM(cm));
   });
 });
