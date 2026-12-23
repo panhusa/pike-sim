@@ -152,8 +152,13 @@ export function causticStrength(depthM: number, light: number): number {
 
 const CAUSTIC_KEY = "|caustic3";
 
-/** Adds animated caustics to a lit material. Chains earlier onBeforeCompile; apply BEFORE applyWater. */
-export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
+/**
+ * Adds animated caustics to a lit material. Chains earlier onBeforeCompile; apply BEFORE applyWater.
+ * On Low they are drawn only where `onLow` asks for them (the bed and the animals): the pattern is the dearest part of
+ * every pixel, and reeds and weeds cover the screen several times over.
+ */
+export function applyCaustics(mat: THREE.Material, ctx: RenderCtx, onLow = false): void {
+  const drawn = onLow || ctx.gfx.quality !== "low";
   const prev = mat.onBeforeCompile;
   const baseKey = mat.customProgramCacheKey();
   mat.onBeforeCompile = (shader, renderer) => {
@@ -166,9 +171,9 @@ export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
       .replace("#include <project_vertex>", `#include <project_vertex>${causticVertex}`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>${causticFragmentPars}`)
-      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>\n${causticFragment}`);
+      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>\n${drawn ? causticFragment : ""}`);
   };
-  mat.customProgramCacheKey = () => baseKey + CAUSTIC_KEY;
+  mat.customProgramCacheKey = () => baseKey + CAUSTIC_KEY + (drawn ? "" : "off");
 }
 
 const WATER_KEY = "|water5";

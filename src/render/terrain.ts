@@ -178,8 +178,8 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
     for (const g of geos) g.dispose();
     for (const m of mats) m.dispose();
   };
-  const finish = (m: THREE.Material): void => {
-    applyCaustics(m, ctx);
+  const finish = (m: THREE.Material, bed = false): void => {
+    applyCaustics(m, ctx, bed);
     applyWater(m, ctx);
     mats.push(m);
   };
@@ -218,7 +218,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   g.computeVertexNormals();
   const bedMat = bedMaterial(ground);
-  finish(bedMat);
+  finish(bedMat, true);
   const bed = new THREE.Mesh(g, bedMat);
   bed.name = "lakebed";
   add(bed);

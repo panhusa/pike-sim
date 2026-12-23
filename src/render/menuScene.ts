@@ -12,7 +12,7 @@ import { applyFishSkin, waterEnvironment } from "./fish";
 import { applySwim, poseBuffers, posedGeometry, posesChanged, writePose } from "./fishGeometry";
 import { bodyPlan, SwimPose } from "./swim";
 import { ANATOMY, buildFishModel, DETAIL } from "./fishModel";
-import type { GfxSettings } from "./gfxSettings";
+import { checkShaders, type GfxSettings } from "./gfxSettings";
 import { groundMix, groundUniforms, startGround } from "./groundTextures";
 import { plantMaterial, plantModels, type PlantKind } from "./plants";
 import type { FishSpecies } from "./shaders/fishSkin.glsl";
@@ -79,12 +79,13 @@ function buildBed(rng: () => number): THREE.BufferGeometry {
   return g;
 }
 
-export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, still: boolean, onReady: () => void = () => undefined): MenuScene {
+export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, pixelRatio: number, still: boolean, onReady: () => void = () => undefined): MenuScene {
   const low = gfx.quality === "low";
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
+  renderer.debug.checkShaderErrors = checkShaders(location.search, import.meta.env.DEV);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.5;
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, low ? 1 : 1.5));
+  renderer.setPixelRatio(Math.min(pixelRatio, low ? 1 : 1.5));
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 40);
   const uTime = { value: 0 };
@@ -117,7 +118,7 @@ export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, sti
   scene.add(bounce);
 
   const lit = (m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial => {
-    applyCaustics(m, ctx);
+    applyCaustics(m, ctx, true);
     applyWater(m, ctx);
     garbage.push(m);
     return m;
@@ -260,7 +261,7 @@ void main() {
       applySwim(mat, !!ANATOMY[fish].snake);
       applyFishSkin(mat, ctx, fish, 1, 0.15, fill);
     }
-    applyCaustics(mat, ctx);
+    applyCaustics(mat, ctx, true);
     applyWater(mat, ctx);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;

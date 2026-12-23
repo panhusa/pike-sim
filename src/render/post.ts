@@ -6,7 +6,6 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import type { RenderCtx } from "./ctx";
 import { ditherTexture } from "./dither";
-import type { GfxQuality } from "./gfxSettings";
 import { gradeFragment, gradeVertex } from "./shaders/grade.glsl";
 import { volumeFragment } from "./shaders/volume.glsl";
 import { noiseTexture } from "./water";
@@ -20,10 +19,7 @@ export interface PostChain {
   dispose(): void;
 }
 
-/** Device pixel ratio for a quality: high and ultra cap at 2, low at 1 (a sub-1 display is never upscaled). */
-export function pixelRatioFor(q: GfxQuality, devicePixelRatio: number): number {
-  return Math.min(devicePixelRatio, q === "low" ? 1 : 2);
-}
+export { pixelRatioFor } from "./gfxSettings";
 
 /** Per-style grade values for the colour pass. */
 export function gradeFor(style: RenderCtx["gfx"]["style"]): { saturation: number; contrast: number; vignette: number } {

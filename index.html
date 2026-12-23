@@ -71,9 +71,9 @@
   #stageBar > i { display:block; height:100%; width:0; background:var(--acc); transition:width .3s; }
   @keyframes pop { from { transform:scale(1.6); } to { transform:scale(1); } }
   #flash { position:fixed; inset:0; pointer-events:none; opacity:0; }
-  #vignette { position:fixed; inset:0; pointer-events:none; opacity:0; transition:opacity .4s; background:radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(170,10,10,.55) 100%); animation:throb 0.9s ease-in-out infinite; }
+  #vignette { position:fixed; inset:0; pointer-events:none; opacity:0; visibility:hidden; transition:opacity .4s, visibility .4s; background:radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(170,10,10,.55) 100%); animation:throb 0.9s ease-in-out infinite; }
   @keyframes throb { 50% { filter:brightness(1.35); } }
-  #streaks { position:fixed; inset:-10%; pointer-events:none; opacity:0; background:repeating-conic-gradient(from 0deg at 50% 50%, rgba(255,255,255,.0) 0deg 5deg, rgba(220,255,245,.10) 5.5deg 6deg); -webkit-mask:radial-gradient(circle at 50% 50%, transparent 28%, #000 70%); mask:radial-gradient(circle at 50% 50%, transparent 28%, #000 70%); }
+  #streaks { position:fixed; left:-10%; top:-10%; width:120%; height:120%; pointer-events:none; opacity:0; visibility:hidden; will-change:opacity; }
   #floaters { position:fixed; inset:0; pointer-events:none; overflow:hidden; }
   .floater { position:absolute; transform:translate(-50%,-50%); font-weight:800; font-size:22px; color:#fff; text-shadow:0 2px 6px #000; animation:floatUp 1.1s ease-out forwards; white-space:nowrap; }
   .floater.combo { color:#f2b84b; font-size:28px; }
@@ -126,7 +126,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="streaks"></div>
+<canvas id="streaks"></canvas>
 <div id="vignette"></div>
 <div id="flash"></div>
 <div id="marks"></div>

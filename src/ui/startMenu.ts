@@ -40,8 +40,8 @@ export interface StartHandlers {
   onDelete(slot: SlotSummary): void;
   onDownload(text: string): void;
   prefs: SettingsPrefs;
-  /** graphics now in force, for the live picture */
-  gfx: GfxSettings;
+  /** graphics for the live picture; asked once the page is up, as the machine's speed may be measured first */
+  picture: () => { gfx: GfxSettings; pixelRatio: number };
   touch: boolean;
 }
 
@@ -343,7 +343,8 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
     setTimeout(() => {
       if (gone) return;
       try {
-        scene = createMenuScene(canvas, hd.gfx, matchMedia("(prefers-reduced-motion: reduce)").matches, () => page.classList.add("lit"));
+        const { gfx, pixelRatio } = hd.picture();
+        scene = createMenuScene(canvas, gfx, pixelRatio, matchMedia("(prefers-reduced-motion: reduce)").matches, () => page.classList.add("lit"));
         layout();
         showWater();
         scene.setSpecies(skinOf(current), 1);

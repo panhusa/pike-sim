@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GFX, autoQuality, initialGfx, loadGfx, saveGfx, warmTargets, backgroundWarm, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
+import { AUTO_KEEP_MS, DEFAULT_GFX, GPU_REFERENCE_MS, autoQuality, checkShaders, initialGfx, slowByChoice, minPixelRatio, pickStart, rememberAuto, loadGfx, saveGfx, warmTargets, warmMayContinue, type GfxSettings } from "../src/render/gfxSettings";
+import { sustainedMs } from "../src/render/gpuTest";
 import { CAMERA_MODES, CameraRig, type CameraMode } from "../src/render/camera";
 import { drawnBedY } from "../src/render/bedGrid";
-import { absorptionColor, bandDepth, causticStrength, goldenHour, refractedSun, sunDirection, waterLook } from "../src/render/water";
+import { absorptionColor, applyCaustics, bandDepth, causticStrength, goldenHour, refractedSun, sunDirection, waterLook } from "../src/render/water";
 import { nearFade, plantCounts, tuftCount } from "../src/render/plants";
 import * as THREE from "three";
 import { SKINS, applyFishSkin, type FishSpecies } from "../src/render/fish";
@@ -69,18 +70,16 @@ describe("loadGfx", () => {
 });
 
 describe("autoQuality", () => {
-  it("drops to low only when quality was not chosen and fps < 40", () => {
+  it("drops only when quality was not chosen and the picture is not smooth", () => {
     expect(autoQuality(DEFAULT_GFX, 30).quality).toBe("low");
-    expect(autoQuality(DEFAULT_GFX, 45).quality).toBe("high");
-    expect(autoQuality(DEFAULT_GFX, 40).quality).toBe("high");
+    expect(autoQuality(DEFAULT_GFX, 44).quality).toBe("low");
+    expect(autoQuality(DEFAULT_GFX, 50).quality).toBe("high");
   });
-  it("steps down one quality at a time: ultra, high, low, and stays there", () => {
+  it("goes from Ultra to High when it is a bit slow, straight to Low when it crawls", () => {
     const ultra: GfxSettings = { ...DEFAULT_GFX, quality: "ultra" };
-    const high = autoQuality(ultra, 20);
-    expect(high.quality).toBe("high");
-    const low = autoQuality(high, 20);
-    expect(low.quality).toBe("low");
-    expect(autoQuality(low, 20).quality).toBe("low");
+    expect(autoQuality(ultra, 35).quality).toBe("high");
+    expect(autoQuality(ultra, 15).quality).toBe("low");
+    expect(autoQuality({ ...ultra, quality: "low" }, 15).quality).toBe("low");
     expect(autoQuality(ultra, 60).quality).toBe("ultra");
   });
   it("leaves a chosen high alone", () => {
@@ -602,16 +601,116 @@ describe("stylised style", () => {
   });
 });
 
+describe("pickStart", () => {
+  const HD = 1920 * 1080 / 1e6;
+  const auto: GfxSettings = { ...DEFAULT_GFX, quality: "ultra" };
+  it("a fast graphics card gets Ultra at full resolution", () => {
+    expect(pickStart(auto, GPU_REFERENCE_MS / 25, HD, 1)).toEqual({ quality: "ultra", ratio: 1 });
+  });
+  it("a middling one gets High", () => {
+    expect(pickStart(auto, GPU_REFERENCE_MS / 7, HD, 1).quality).toBe("high");
+  });
+  it("an old laptop chip gets Low with fewer pixels from the first frame", () => {
+    const s = pickStart(auto, GPU_REFERENCE_MS, HD, 1);
+    expect(s.quality).toBe("low");
+    expect(s.ratio).toBe(0.5);
+  });
+  it("a chip in between gets High a little softer rather than Low", () => {
+    const s = pickStart(auto, GPU_REFERENCE_MS / 5.5, HD, 1);
+    expect(s.quality).toBe("high");
+    expect(s.ratio).toBeGreaterThan(0.7);
+    expect(s.ratio).toBeLessThan(0.9);
+  });
+  it("never goes above the quality it was given", () => {
+    expect(pickStart({ ...auto, quality: "low" }, GPU_REFERENCE_MS / 100, HD, 3)).toEqual({ quality: "low", ratio: 1 });
+  });
+  it("keeps a chosen quality and gives it fewer pixels instead", () => {
+    const s = pickStart({ ...auto, quality: "high", qualityChosen: true }, GPU_REFERENCE_MS, HD, 1);
+    expect(s).toEqual({ quality: "high", ratio: 0.5 });
+  });
+  it("a small phone screen keeps enough pixels to see the fish", () => {
+    const phone = (412 * 915) / 1e6, s = pickStart({ ...auto, quality: "low" }, GPU_REFERENCE_MS * 2, phone, 2.6);
+    expect(412 * s.ratio).toBeGreaterThan(290);
+    expect(minPixelRatio(HD)).toBe(0.5);
+    expect(minPixelRatio(0.01)).toBe(1);
+  });
+  it("a speed that could not be measured changes nothing", () => {
+    expect(pickStart(auto, null, HD, 1.5)).toEqual({ quality: "ultra", ratio: 1.5 });
+  });
+});
+
+describe("checkShaders", () => {
+  it("only with ?debug=1 or in development: the reports stall the game", () => {
+    expect(checkShaders("", false)).toBe(false);
+    expect(checkShaders("?debug=1&rec=1", false)).toBe(true);
+    expect(checkShaders("", true)).toBe(true);
+  });
+});
+
+describe("slowByChoice", () => {
+  it("tells whoever picked more than the machine can draw, and nobody else", () => {
+    const high: GfxSettings = { ...DEFAULT_GFX, qualityChosen: true };
+    expect(slowByChoice(high, 14)).toBe(true);
+    expect(slowByChoice(high, 40)).toBe(false);
+    expect(slowByChoice(DEFAULT_GFX, 14)).toBe(false); // changed for them
+    expect(slowByChoice({ ...high, quality: "low" }, 14)).toBe(false); // nothing lower to pick
+  });
+});
+
+describe("sustainedMs", () => {
+  it("is what the chip keeps up, not its first sprint nor one hiccup", () => {
+    const sprint = Array.from({ length: 20 }, () => 3), steady = [7.4, 7.9, 60, 7.2, 7.5, 7.9, 7.4, 7.9, 8, 7.5];
+    expect(sustainedMs([...sprint, ...steady])).toBeCloseTo(7.7, 0);
+  });
+  it("a sleeping chip is judged awake, and nothing measured is null", () => {
+    expect(sustainedMs([40, 22, 9, 1, 1, 1, 1, 1, 1])).toBe(1);
+    expect(sustainedMs([])).toBeNull();
+  });
+});
+
+describe("rememberAuto", () => {
+  it("the next visit starts where the last automatic drop ended, for a while", () => {
+    const s = memStorage();
+    rememberAuto(s, "low", 1000);
+    expect(initialGfx(loadGfx(s), false, s, 2000).quality).toBe("low");
+    expect(initialGfx(loadGfx(s), false, s, 1000 + AUTO_KEEP_MS + 1).quality).toBe("ultra");
+  });
+  it("never overrides a chosen quality, and survives broken storage", () => {
+    const s = memStorage();
+    rememberAuto(s, "low", 1000);
+    const chosen: GfxSettings = { style: "realistic", quality: "ultra", qualityChosen: true };
+    expect(initialGfx(chosen, false, s, 2000)).toEqual(chosen);
+    expect(() => rememberAuto(throwing, "low", 1)).not.toThrow();
+    expect(initialGfx(DEFAULT_GFX, false, throwing, 1).quality).toBe("ultra");
+    expect(initialGfx(DEFAULT_GFX, false, memStorage({ "pike.gfx.auto.v1": '{"quality":"best","at":5}' }), 6).quality).toBe("ultra");
+  });
+});
+
+describe("caustics on Low", () => {
+  const body = (quality: GfxSettings["quality"], bed: boolean): string => {
+    const m = new THREE.MeshStandardMaterial();
+    const ctx = { uTime: { value: 0 }, water: createWaterUniforms(5), gfx: { ...DEFAULT_GFX, quality } } as unknown as RenderCtx;
+    applyCaustics(m, ctx, bed);
+    const shader = { uniforms: {}, vertexShader: "#include <common>\n#include <project_vertex>", fragmentShader: "#include <common>\n#include <lights_fragment_end>" };
+    m.onBeforeCompile(shader as never, null as never);
+    return m.customProgramCacheKey() + shader.fragmentShader.split("#include <lights_fragment_end>")[1];
+  };
+  it("dance on the lakebed only; High and Ultra have them everywhere", () => {
+    expect(body("low", false)).not.toContain("cGain");
+    expect(body("low", true)).toContain("cGain");
+    expect(body("high", false)).toContain("cGain");
+  });
+  it("the two kinds never share a compiled shader", () => {
+    const key = (q: GfxSettings["quality"]): string => body(q, false).split("\n")[0]!;
+    expect(key("low")).not.toBe(key("high"));
+  });
+});
+
 describe("warmTargets", () => {
   it("compiles only what the current quality draws before play", () => {
     expect(warmTargets(DEFAULT_GFX)).toEqual({ post: true, screen: false });
     expect(warmTargets({ ...DEFAULT_GFX, qualityChosen: true })).toEqual({ post: true, screen: false });
     expect(warmTargets({ ...DEFAULT_GFX, quality: "low", qualityChosen: true })).toEqual({ post: false, screen: true });
-  });
-  it("warms Low in the background only while the automatic drop is armed", () => {
-    expect(backgroundWarm(DEFAULT_GFX)).toBe(true);
-    expect(backgroundWarm({ ...DEFAULT_GFX, qualityChosen: true })).toBe(false);
-    expect(backgroundWarm({ ...DEFAULT_GFX, quality: "low" })).toBe(false);
   });
 });
 

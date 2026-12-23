@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
+import { setLid, talk } from "../src/render/angler";
 import { groundY } from "../src/render/bedGrid";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import { buildExtras } from "../src/render/extras";
@@ -47,32 +48,38 @@ describe("the angler as drawn", () => {
     expect(Math.abs((who.min.x + who.max.x) / 2 - a.boat.x), "where the simulation has it").toBeLessThan(1.3);
     expect(who.distanceToPoint(rod.position), "holds the rod").toBeLessThan(0.15);
   });
-  it("is built like a person: broader than deep, and broadest at the shoulders", () => {
-    const { a, w, scene } = stage("stream"), who = scene.getObjectByName("angler")!, foot = groundY(w, a.boat.x, a.boat.z);
-    const back = who.matrixWorld.clone().invert();
-    // how deep and how wide the figure is where the level at height h cuts it, `reach` leaving out what is held in front
-    const cut = (h: number, reach: number): [number, number] => {
-      const box = new THREE.Box3(), at = [0, 1, 2].map(() => new THREE.Vector3());
-      who.traverse((o) => {
-        if (!(o instanceof THREE.Mesh)) return;
-        const p = o.geometry.attributes.position!, idx = o.geometry.index, n = idx ? idx.count : p.count;
-        for (let t = 0; t < n; t += 3) {
-          at.forEach((v, k) => v.fromBufferAttribute(p, idx ? idx.getX(t + k) : t + k).applyMatrix4(o.matrixWorld));
-          at.forEach((v, k) => {
-            const u = at[(k + 1) % 3]!, share = (foot + h - v.y) / (u.y - v.y);
-            if (!(share >= 0 && share <= 1)) return;
-            const q = v.clone().lerp(u, share).applyMatrix4(back);
-            if (Math.abs(q.x) < reach) box.expandByPoint(q.setY(0));
-          });
-        }
-      });
-      return [box.max.x - box.min.x, box.max.z - box.min.z];
+  it("is a cut-out Canadian: a box of a body, a head as wide, dots for eyes", () => {
+    const { scene } = stage("stream"), who = scene.getObjectByName("angler")!;
+    who.rotation.set(0, 0, 0);
+    who.parent!.rotation.set(0, 0, 0);
+    scene.updateMatrixWorld(true);
+    const size = (name: string): THREE.Vector3 => new THREE.Box3().setFromObject(who.getObjectByName(name)!, true).getSize(new THREE.Vector3());
+    const body = size("jumper"), head = size("jaw"), eyes = size("eyes");
+    expect(head.z, "elbows and all").toBeGreaterThan(body.z * 0.62);
+    expect(body.x, "flat, like cut from card").toBeLessThan(body.z * 0.75);
+    expect(eyes.y, "beady").toBeLessThan(0.06);
+    expect(who.getObjectByName("maple leaf")).toBeDefined();
+  });
+  it("the head is cut in two at the mouth, and the top flaps when they talk", () => {
+    const gap = (open: number): number => {
+      const { scene } = stage("stream"), who = scene.getObjectByName("angler")!, lid = who.getObjectByName("head top")!;
+      setLid(lid, open, 0);
+      scene.updateMatrixWorld(true);
+      return new THREE.Box3().setFromObject(lid, true).min.y - new THREE.Box3().setFromObject(who.getObjectByName("jaw")!, true).max.y;
     };
-    const [deep, wide] = cut(0.95, 1), shoulders = cut(1.37, 0.16)[1];
-    expect(deep, "a belly, not a barrel").toBeLessThan(wide * 0.8);
-    expect(wide).toBeGreaterThan(0.3);
-    expect(shoulders).toBeGreaterThan(wide * 1.2);
-    expect(shoulders).toBeLessThan(0.62);
+    expect(Math.abs(gap(0)), "shut").toBeLessThan(0.01);
+    expect(gap(1), "open").toBeGreaterThan(0.06);
+  });
+  it("they chat now and then, and do not stop shouting with a fish on", () => {
+    const share = (hooked: boolean): number => {
+      let open = 0;
+      for (let i = 0; i < 6000; i++) if (talk(i / 100, hooked) > 0.3) open++;
+      return open / 6000;
+    };
+    expect(share(false)).toBeGreaterThan(0.08);
+    expect(share(false)).toBeLessThan(0.35);
+    expect(share(true)).toBeGreaterThan(0.4);
+    for (let i = 0; i < 1000; i++) expect(Math.abs(talk(i / 37, i % 2 === 0) - 0.5)).toBeLessThanOrEqual(0.5);
   });
   it("the boat is open, dry inside, and the angler sits in it", () => {
     const { scene } = stage("lake"), boat = scene.getObjectByName("boat")!, ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0);

@@ -1,4 +1,4 @@
-import { autoQuality, backgroundWarm, initialGfx, loadGfx, saveGfx, type GfxSettings } from "./render/gfxSettings";
+import { autoQuality, initialGfx, loadGfx, minPixelRatio, pickStart, rememberAuto, saveGfx, slowByChoice, type GfxSettings } from "./render/gfxSettings";
 import { PikeScene } from "./render/scene";
 import { CAMERA_LABEL, CAMERA_MODES, type CameraMode } from "./render/camera";
 import { defaultParams } from "./sim/params";
@@ -21,6 +21,7 @@ import type { SettingsPrefs } from "./ui/settingsRows";
 import { showStart, type SharedWater, type StartMenu } from "./ui/startMenu";
 import { isTouchDevice, loadControlMode, mountTouchControls, requestMotionPermission, saveControlMode, type ControlMode, type TouchControls, type TouchInput } from "./ui/touch";
 import { persistDeath, persistNewLife } from "./ui/policy";
+import { measureGpu } from "./render/gpuTest";
 import { browserStorage, type SaveStore } from "./ui/storage";
 import { lifeOf, listSlots, migrateV1, slotStore } from "./ui/slots";
 import { GamepadInput, type PadState } from "./ui/gamepad";
@@ -82,13 +83,37 @@ addEventListener(
   { passive: true },
 );
 const storedGfx = loadGfx(browserStorage());
-let gfx = initialGfx(storedGfx, window.matchMedia?.("(pointer: coarse)").matches ?? false);
+let gfx = initialGfx(storedGfx, window.matchMedia?.("(pointer: coarse)").matches ?? false, browserStorage());
 /** Apply and remember a graphics change. An automatic quality (touch default, fps drop) is never saved as a choice. */
 function changeGfx(next: GfxSettings): void {
   gfx = next;
   saveGfx(browserStorage(), next.qualityChosen ? next : { ...next, quality: storedGfx.quality });
-  view?.setGfx(next);
-  if (view) adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio());
+  void applyGfx();
+}
+/** Draw with `gfx`. The picture keeps moving in the old quality until the new one is ready. */
+async function applyGfx(): Promise<void> {
+  const v = view;
+  if (!v) return;
+  adaptiveRes = null; // nothing is judged by the frames in between
+  if ((await v.changeGfx(gfx)) && view === v) adaptiveRes = new AdaptiveResolution(v.renderer.getPixelRatio(), minPixelRatio(screenMpx()));
+}
+const screenMpx = (): number => (innerWidth * innerHeight) / 1e6;
+/** The graphics chip's speed, measured once, as the start page comes up. */
+let gpuMs: number | null | undefined;
+const startFor = (s: GfxSettings): ReturnType<typeof pickStart> => pickStart(s, (gpuMs ??= measureGpu()), screenMpx(), devicePixelRatio);
+/** A laptop's chip may sprint through the first test: once more behind the first loading screen, and the slower one counts. */
+let measuredTwice = false;
+function measureAgain(): void {
+  if (measuredTwice) return;
+  measuredTwice = true;
+  const again = measureGpu();
+  if (gpuMs != null && again !== null) gpuMs = Math.max(gpuMs, again);
+}
+/** Settle on a quality this machine can draw and the resolution to start with, instead of finding out by stuttering. */
+function fitGfx(): number {
+  const start = startFor(gfx);
+  gfx = { ...gfx, quality: start.quality };
+  return start.ratio;
 }
 const gfxPref = {
   get style() {
@@ -309,7 +334,9 @@ async function enter(next: Simulation): Promise<boolean> {
     let v: PikeScene;
     try {
       performance.mark("pike:scene0");
-      v = new PikeScene(canvas, next, gfx);
+      measureAgain();
+      const ratio = fitGfx();
+      v = new PikeScene(canvas, next, gfx, ratio);
       performance.measure("pike:scene", "pike:scene0");
     } catch (e) {
       console.error("scene build failed", e);
@@ -340,7 +367,7 @@ async function enter(next: Simulation): Promise<boolean> {
   } else view.prepareActors(next.player()!); // same scene: the new pike's meshes exist before its first frame
   if (!view || !sim) return false;
   showCameraLabel();
-  adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio());
+  adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio(), minPixelRatio(screenMpx()));
   fpsProbe = { acc: 0, frames: 0, done: false };
   const pl = sim.player()!;
   mountTouch(pendingPermission);
@@ -360,11 +387,6 @@ async function enter(next: Simulation): Promise<boolean> {
   mode = "playing";
   hideOverlay(overlay);
   if (!touchOn) lockPointer();
-  if (backgroundWarm(gfx)) {
-    // after the first play frames, before the 3 s probe can drop to low: the drop then finds its shaders ready
-    const warmed = view;
-    setTimeout(() => view === warmed && mode === "playing" && backgroundWarm(gfx) && warmed.warmOtherQuality(), 1000);
-  }
   if (query.get("rec") === "1") recStart();
   if (sim.settings.startEgg && pl.lengthCm <= EGG_LENGTH_CM + 1e-6) {
     view.hatchAt(pl.pos, sim.time);
@@ -501,7 +523,11 @@ function openMenu(): void {
       },
       online: { name: myName, onHost: hostGame, onJoin: joinGame },
       prefs: settingsPrefs(),
-      gfx,
+      picture() {
+        fitGfx();
+        // the picture costs about as much as the lake on Low
+        return { gfx, pixelRatio: gfx.quality === "low" ? startFor({ ...gfx, qualityChosen: true }).ratio : devicePixelRatio };
+      },
       touch: touchOn,
     },
     seed === null ? undefined : Number(seed),
@@ -633,7 +659,8 @@ function updateOnlineHud(s: Simulation, pl: PikeState, v: PikeScene): void {
 }
 
 let adaptiveRes: AdaptiveResolution | null = null;
-/** First 3 s of play decide the automatic drop to low quality (only when the player never chose a quality). */
+let toldSlow = false;
+/** First 3 s of play decide the automatic drop to a lower quality (only when the player never chose one). */
 let fpsProbe = { acc: 0, frames: 0, done: false };
 let fpsShown = 0;
 let stepMs = 0;
@@ -644,12 +671,18 @@ function probeQuality(dt: number): void {
   fpsProbe.frames++;
   if (fpsProbe.acc < 3) return;
   fpsProbe.done = true;
-  const next = autoQuality(gfx, fpsProbe.frames / fpsProbe.acc);
+  const fps = fpsProbe.frames / fpsProbe.acc;
+  if (slowByChoice(gfx, fps) && !toldSlow) {
+    toldSlow = true;
+    say(`${gfx.quality === "ultra" ? "Ultra" : "High"} graphics are slow on this machine. Low, in the settings, runs smoother`, 7000);
+  }
+  const next = autoQuality(gfx, fps);
   if (next.quality === gfx.quality) return;
-  if (next.quality !== "low") fpsProbe = { acc: -1, frames: 0, done: false }; // one step down: measure again after it settles
-  gfx = next; // not saved: an automatic drop is re-measured next session
-  view.setGfx(gfx);
-  adaptiveRes = new AdaptiveResolution(view.renderer.getPixelRatio());
+  rememberAuto(browserStorage(), next.quality, Date.now());
+  gfx = next; // not saved as a choice
+  void applyGfx().then(() => {
+    if (next.quality !== "low" && gfx === next) fpsProbe = { acc: -1, frames: 0, done: false }; // measure again once it settles
+  });
 }
 
 let last = performance.now();
@@ -709,7 +742,8 @@ function padAndKeys(frameDt: number): void {
 }
 
 function frame(now: number): void {
-  const frameDt = Math.min(0.1, (now - last) / 1000);
+  const wallDt = (now - last) / 1000;
+  const frameDt = Math.min(0.1, wallDt);
   last = now;
   padAndKeys(frameDt);
   if (mode !== shownMode) {
@@ -745,9 +779,9 @@ function frame(now: number): void {
     view.render(pl, sim.time, sim.env, frameDt, { yaw: angleDiff(steer.wantYaw, pl.yaw), pitch: steer.wantPitch - pl.pitch });
     if (firstRender) performance.measure("pike:firstRender", "pike:render0");
     firstRender = false;
-    if (mode === "playing") probeQuality(frameDt);
+    if (mode === "playing") probeQuality(Math.min(1, wallDt));
     if (debug && frameDt > 0) fpsShown += (1 / frameDt - fpsShown) * 0.05;
-    const ratio = mode === "playing" ? adaptiveRes?.frame(frameDt) : null;
+    const ratio = mode === "playing" && fpsProbe.done ? adaptiveRes?.frame(Math.min(1, wallDt)) : null;
     if (ratio) view.setPixelRatio(ratio);
     if (mode === "playing") view.rig.orbit += ((keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0)) * 1.6 * frameDt;
     game.frame(frameDt, sim, pl, view, mode === "playing" && !restText.startsWith("Resting")); // no hunter clock during rest

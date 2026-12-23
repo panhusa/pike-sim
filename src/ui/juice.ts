@@ -3,14 +3,39 @@
  * floating score text, speed streaks, danger vignette, banners, and the score/goal HUD.
  */
 import { COMBO_MAX } from "../game/score";
+import { LayerFade } from "./layerFade";
 
 const el = (id: string): HTMLElement => document.getElementById(id)!;
+
+/** Speed streaks from the edges inward. Painted once and small: as a CSS gradient they were painted again on every frame. */
+function paintStreaks(c: HTMLCanvasElement): void {
+  const g = c.getContext("2d");
+  if (!g) return;
+  const [w, h] = [(c.width = 640), (c.height = 360)];
+  g.translate(w / 2, h / 2);
+  g.fillStyle = "rgba(220,255,245,.12)";
+  for (let a = 0; a < 360; a += 6) {
+    const [from, to] = [((a - 0.45) * Math.PI) / 180, ((a + 0.45) * Math.PI) / 180];
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(Math.cos(from) * w, Math.sin(from) * w);
+    g.lineTo(Math.cos(to) * w, Math.sin(to) * w);
+    g.fill();
+  }
+  // clear in the middle
+  const hole = g.createRadialGradient(0, 0, 0, 0, 0, Math.hypot(w, h) / 2);
+  hole.addColorStop(0.28, "#000");
+  hole.addColorStop(0.7, "transparent");
+  g.globalCompositeOperation = "destination-out";
+  g.fillStyle = hole;
+  g.fillRect(-w / 2, -h / 2, w, h);
+}
 
 export class Juice {
   private canvas: HTMLElement;
   private flashEl = el("flash");
-  private vignette = el("vignette");
-  private streaks = el("streaks");
+  private vignette = new LayerFade(el("vignette"));
+  private streaks = new LayerFade(el("streaks"));
   private floaters = el("floaters");
   private banner = el("banner");
   private shakeT = 0;
@@ -21,6 +46,9 @@ export class Juice {
 
   constructor(canvas: HTMLElement) {
     this.canvas = canvas;
+    paintStreaks(el("streaks") as HTMLCanvasElement);
+    this.streaks.set(0);
+    this.vignette.set(0);
   }
 
   flash(color = "rgba(255,255,255,.55)"): void {
@@ -74,14 +102,14 @@ export class Juice {
         this.canvas.style.transform = "";
       }
     }
-    this.streaks.style.opacity = String(Math.max(0, Math.min(1, (speed01 - 0.35) / 0.65)) * 0.9);
-    this.vignette.style.opacity = String(danger01);
+    this.streaks.set(Math.min(1, (speed01 - 0.35) / 0.65) * 0.9);
+    this.vignette.set(danger01);
   }
 
   clear(): void {
     this.canvas.style.transform = "";
-    this.streaks.style.opacity = "0";
-    this.vignette.style.opacity = "0";
+    this.streaks.set(0);
+    this.vignette.set(0);
     this.floaters.innerHTML = "";
     this.banner.className = "";
   }

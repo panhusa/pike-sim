@@ -454,7 +454,7 @@ const LODS = ["near", "far"] as const;
 export function buildCrustaceans(ctx: RenderCtx, envMap: THREE.Texture | null = null): { material: THREE.MeshStandardMaterial; update(view?: FishView): void; dispose(): void } {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05, envMap });
   applyShell(mat, ctx);
-  applyCaustics(mat, ctx);
+  applyCaustics(mat, ctx, true);
   applyWater(mat, ctx);
   type Set = { mesh: THREE.InstancedMesh; gait: THREE.InstancedBufferAttribute; pose: THREE.InstancedBufferAttribute };
   const meshes = new Map<PreyKind, Record<(typeof LODS)[number], Set>>();

@@ -216,7 +216,7 @@ export function buildFish(
     const snake = !!ANATOMY[kind].snake;
     applySwim(mat, snake);
     applyFishSkin(mat, ctx, kind, 1, PREY_RIM, PREY_FILL);
-    applyCaustics(mat, ctx);
+    applyCaustics(mat, ctx, true);
     applyWater(mat, ctx);
     const meshes = {} as Record<Lod, THREE.InstancedMesh>;
     const hulls = {} as Record<Lod, THREE.InstancedMesh>;
@@ -263,7 +263,7 @@ export function buildFish(
       if (human) applyFishSkin(mat, ctx, humanSkin, 1, 0.2, PREY_FILL);
       else applyFishSkin(mat, ctx, "pike", RIVAL_TINT, 0);
     }
-    applyCaustics(mat, ctx);
+    applyCaustics(mat, ctx, true);
     applyWater(mat, ctx);
     const growing = human && !crawler ? new GrowingModel(humanSkin, isPlayer ? DETAIL.hero : DETAIL.high, poses, isPlayer ? pikeGeo.hero : humanGeo) : null;
     const models: PikeBody["models"] = crawler ? { near: crawler } : { near: growing?.geometry ?? posedGeometry(pikeGeo.rival, poses), ...(isPlayer || (human && humanSkin !== "pike") ? {} : { far: posedGeometry(pikeGeo.rivalFar, poses) }) };
