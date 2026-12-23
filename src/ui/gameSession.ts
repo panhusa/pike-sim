@@ -2,6 +2,7 @@
  * Game layer glue: score/combo, goals, growth stages, hunter events, juice and audio, driven by sim
  * events and per-frame state. main.ts calls enter / event / frame / death.
  */
+import { anglerText } from "./anglerText";
 import { Challenges } from "../game/challenges";
 import { AMBUSH_WINDOW_S, TRIALS } from "../game/trials";
 import { TyrantCaller } from "../game/tyrantCall";
@@ -9,6 +10,7 @@ import { DANGER, DangerClock } from "../game/danger";
 import { COMBO_MAX, Score, stageOf, STAGES } from "../game/score";
 import type { PikeState } from "../sim/pike";
 import { ARCADE_BITE, type SimEvent, type Simulation } from "../sim/simulation";
+import { WATERS } from "../sim/waters";
 import { GameAudio } from "./audio";
 import { GameHud, Juice } from "./juice";
 
@@ -71,7 +73,7 @@ export class GameSession {
   /** A life starts or resumes. */
   enter(sim: Simulation): void {
     this.score = new Score();
-    this.goals = new Challenges({ chill: sim.chill });
+    this.goals = new Challenges({ chill: sim.chill, water: sim.world.shape });
     this.danger = new DangerClock();
     this.playT = 0;
     this.hunterId = null;
@@ -254,14 +256,14 @@ export class GameSession {
         return;
       case "angler-arrive":
         this.audio.warning();
-        this.juice.showBanner("A boat is overhead", "One of those fish is a lure. Look for the line!", "", 3500);
+        this.juice.showBanner(anglerText(sim.world.shape).arrive, "One of those fish is a lure. Look for the line!", "", 3500);
         return;
       case "hooked":
         if (e.pikeId !== pl.id) return;
         this.audio.bitten();
         this.juice.flash("rgba(242,184,75,.55)");
         this.juice.shake(12, 0.5);
-        this.juice.showBanner("HOOKED!", "Mash Strike and swim away from the boat", "danger", 3000);
+        this.juice.showBanner("HOOKED!", anglerText(sim.world.shape).hooked, "danger", 3000);
         return;
       case "unhooked":
         if (e.pikeId !== pl.id) return;
@@ -285,7 +287,7 @@ export class GameSession {
   private startStageTrial(sim: Simulation, pl: PikeState, index: number): void {
     const t = TRIALS[index];
     if (t) this.goals.startTrial(t);
-    if (index === 9) this.juice.showBanner("You are a Legend of the lake", "", "good", 4500);
+    if (index === 9) this.juice.showBanner(`You are a Legend of the ${WATERS[sim.world.shape].name.toLowerCase()}`, "", "good", 4500);
     if (!this.authority) return;
     if (index === 5) this.danger.hunterWithin(10);
     if (index === 7) sim.extras.summonAngler(20);

@@ -4,7 +4,6 @@ import { defaultParams } from "../src/sim/params";
 import { World, type MapShape } from "../src/sim/world";
 import { seededRng } from "../src/render/ctx";
 import { cardGeometry, placeShore, type ShoreKind } from "../src/render/shore";
-import { groundCoords } from "../src/render/terrain";
 import { landHeight } from "../src/render/bedGrid";
 
 const big = (map: MapShape): World => new World(defaultParams.world, 1, map, true);
@@ -70,36 +69,5 @@ describe("the waterline", () => {
     const half = w.size / 2;
     expect(landHeight(w, half + 0.01, 0)).toBeLessThan(0.05);
     expect(landHeight(w, half + 3, 0)).toBeCloseTo(w.bankY(half + 3, 0), 6);
-  });
-});
-
-describe("the pattern on the bed", () => {
-  it("runs down a steep river bank at its true size instead of stretching", () => {
-    const w = big("river");
-    const seg = 320, n = seg + 1, e = w.size / seg;
-    const y = new Float32Array(n * n);
-    for (let r = 0; r < n; r++)
-      for (let c = 0; c < n; c++) {
-        const x = c * e - w.size / 2, z = r * e - w.size / 2, d = w.depthAt(x, z);
-        y[r * n + c] = d <= 0 ? landHeight(w, x, z) : -d;
-      }
-    const uv = groundCoords(w, y, seg);
-    let steepest = 0;
-    for (let c = 0; c < n; c += 3)
-      for (let r = 0; r + 1 < n; r++) {
-        const i = r * n + c, j = i + n;
-        const real = Math.hypot(e, y[j]! - y[i]!);
-        steepest = Math.max(steepest, real / e);
-        expect(uv[j * 2 + 1]! - uv[i * 2 + 1]!).toBeCloseTo(real, 3);
-      }
-    expect(steepest).toBeGreaterThan(1.8); // seen from above it would be squeezed this much
-  });
-  it("is laid straight from above on the gentle lake", () => {
-    const w = big("lake");
-    const seg = 8, uv = groundCoords(w, new Float32Array(81), seg);
-    expect(uv[0]).toBeCloseTo(-w.size / 2);
-    expect(uv[1]).toBeCloseTo(-w.size / 2);
-    expect(uv[160]).toBeCloseTo(w.size / 2);
-    expect(uv[161]).toBeCloseTo(w.size / 2);
   });
 });

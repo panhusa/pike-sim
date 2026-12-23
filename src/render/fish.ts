@@ -88,7 +88,6 @@ export function waterEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   return tex;
 }
 
-const STILL = { x: 0, y: 0, z: 0 };
 /** Metres from a fish's middle to its belly, for each cm of length. */
 const LOW = 0.0006;
 const MAX_PREY = 600;
@@ -337,7 +336,6 @@ export function buildFish(
           }
         }
       }
-      const river = ctx.sim.world.shape === "river";
       const counts = new Map<PreyKind, number>(); // per kind, near + far together (the instance budget)
       const slots = { near: new Map<PreyKind, number>(), far: new Map<PreyKind, number>() };
       for (const f of ctx.sim.prey) {
@@ -352,15 +350,13 @@ export function buildFish(
         slots[lod].set(f.kind, i + 1);
         const w = swimmer(preySwim, f.id, f.kind as FishSpecies);
         const L = f.lengthCm / 100;
-        // through the water: a river fish holding its place swims against the current all the while
-        const c = river ? ctx.sim.world.currentAt(f.pos.x, f.pos.y, f.pos.z) : STILL;
-        const vx = f.vel.x - c.x, vz = f.vel.z - c.z;
-        const sp = Math.hypot(vx, f.vel.y, vz);
+        // through the water, not over the ground: a river fish holding its place swims against the current all the while
+        const sp = Math.hypot(f.vel.x, f.vel.y, f.vel.z);
         // a predator's bite: its cooldown has just been set again
         const cd = f.strikeCd ?? 0;
         w.bite = cd > w.lastCd + 0.5 ? 0.25 : Math.max(0, w.bite - dt);
         w.lastCd = cd;
-        w.pose.step({ speed: sp, yaw: Math.atan2(vz, vx), pitch: sp > 1e-4 ? Math.asin(Math.max(-1, Math.min(1, f.vel.y / sp))) : 0, lengthM: L, dt, alarm: f.fleeTime > 0 ? 1 : f.alert * 0.5, lunge: w.bite > 0 });
+        w.pose.step({ speed: sp, yaw: Math.atan2(f.vel.z, f.vel.x), pitch: sp > 1e-4 ? Math.asin(Math.max(-1, Math.min(1, f.vel.y / sp))) : 0, lengthM: L, dt, alarm: f.fleeTime > 0 ? 1 : f.alert * 0.5, lunge: w.bite > 0 });
         tmp.position.set(f.pos.x, aboveBed(ctx.sim.world, f.pos, f.lengthCm * LOW), f.pos.z);
         tmp.rotation.order = "YZX";
         tmp.rotation.set(w.pose.roll, -w.pose.heading, w.pose.pitch);

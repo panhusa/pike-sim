@@ -6,7 +6,8 @@ export interface SaveFile {
   state: SimState;
 }
 
-export type ParseResult = { ok: true; sim: Simulation; savedAt: string } | { ok: false; reason: "corrupt" | "version" };
+type Unreadable = { ok: false; reason: "corrupt" | "version" };
+export type ParseResult = { ok: true; sim: Simulation; savedAt: string } | Unreadable;
 
 export function toSaveFile(sim: Simulation, now: Date): string {
   const file: SaveFile = { version: 1, savedAt: now.toISOString(), state: sim.toState() };
@@ -27,7 +28,8 @@ function validState(s: unknown): s is SimState {
   return (s.pikes as unknown[]).every(isObj) && (s.prey as unknown[]).every(isObj) && (s.cohorts as unknown[]).every(isObj);
 }
 
-export function parseSave(text: string): ParseResult {
+/** What a save says, checked but not brought to life: quick, for lists of saves. */
+export function readSave(text: string): { ok: true; state: SimState; savedAt: string } | Unreadable {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -42,8 +44,14 @@ export function parseSave(text: string): ParseResult {
   const s = f.state;
   // Optional fields: a malformed value falls back to the default instead of rejecting the save.
   if (s.playerHintsDone !== undefined && typeof s.playerHintsDone !== "boolean") delete s.playerHintsDone;
+  return { ok: true, state: s, savedAt: f.savedAt };
+}
+
+export function parseSave(text: string): ParseResult {
+  const r = readSave(text);
+  if (!r.ok) return r;
   try {
-    return { ok: true, sim: Simulation.fromState(s), savedAt: f.savedAt };
+    return { ok: true, sim: Simulation.fromState(r.state), savedAt: r.savedAt };
   } catch {
     return { ok: false, reason: "corrupt" };
   }

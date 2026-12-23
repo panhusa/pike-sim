@@ -6,6 +6,9 @@ import { absorptionFragment, absorptionPars, absorptionVertex, absorptionVertexP
 import { smoothShadowPars } from "./shaders/shadow.glsl";
 import { toonFragment } from "./shaders/toon.glsl";
 import { causticFragment, causticFragmentPars, causticVertex, causticVertexPars } from "./shaders/caustics.glsl";
+import { STYLES } from "./waterStyle";
+import type { WaterId } from "../sim/waters";
+import type { World } from "../sim/world";
 import { domeFragment, domeVertex, snellFragment, snellVertex } from "./shaders/snell.glsl";
 
 type RGB = [number, number, number];
@@ -21,10 +24,10 @@ export interface WaterLook {
 }
 
 const hex = (h: number): RGB => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255];
-const DAY_SHALLOW = hex(0x5c937a);
-const DAY_DEEP = hex(0x16352c);
+/** The lake by night; another water keeps its own cast after dark. */
 const NIGHT_SHALLOW = hex(0x2b4c5e);
 const NIGHT_DEEP = hex(0x0d1d27);
+const atNight = (night: RGB, day: RGB, lakeDay: RGB): RGB => night.map((v, i) => (v * day[i]!) / lakeDay[i]!) as RGB;
 /** Summer algae make the water greener; winter water is bluer and clearer. */
 const SEASON_TINT: Record<Environment["season"], RGB> = {
   winter: [0.94, 1.03, 1.14],
@@ -50,12 +53,13 @@ function grade(c: RGB, tint: RGB, style: GfxStyle): RGB {
 /** Day/night blend: 0 in the dark, 1 from mid-morning. */
 const dayness = (light: number): number => smooth(clamp01((light - 0.04) / 0.86));
 
-export function waterLook(env: Pick<Environment, "light" | "season" | "visibilityM">, style: GfxStyle): WaterLook {
+export function waterLook(env: Pick<Environment, "light" | "season" | "visibilityM">, style: GfxStyle, id: WaterId = "lake"): WaterLook {
   const t = dayness(env.light);
   const tint = SEASON_TINT[env.season];
+  const shallow = hex(STYLES[id].shallow), deep = hex(STYLES[id].deep);
   return {
-    shallow: grade(mixRGB(NIGHT_SHALLOW, DAY_SHALLOW, t), tint, style),
-    deep: grade(mixRGB(NIGHT_DEEP, DAY_DEEP, t), tint, style),
+    shallow: grade(mixRGB(atNight(NIGHT_SHALLOW, shallow, hex(STYLES.lake.shallow)), shallow, t), tint, style),
+    deep: grade(mixRGB(atNight(NIGHT_DEEP, deep, hex(STYLES.lake.deep)), deep, t), tint, style),
     density: 2.2 / Math.max(env.visibilityM, 1.5),
     ambientFloor: 0.03 + 0.22 * (1 - t) + (style === "stylised" ? 0.02 : 0),
     bands: style === "stylised" ? STYLISED_BANDS : 0,
@@ -100,6 +104,9 @@ export interface WaterUniforms {
   uWaterShallow: { value: THREE.Color };
   uWaterDeep: { value: THREE.Color };
   uWaterDensity: { value: number };
+  /** How fast red, green and blue go: on the way to the eye, and of the daylight on its way down. */
+  uWaterTakes: { value: THREE.Vector3 };
+  uWaterSinks: { value: THREE.Vector3 };
   uWaterFloor: { value: number };
   uWaterMaxDepth: { value: number };
   /** Env light 0..1, drives the caustic fade. */
@@ -118,8 +125,10 @@ export interface WaterUniforms {
   uToon: { value: number };
 }
 
-export function createWaterUniforms(maxDepth: number): WaterUniforms {
+export function createWaterUniforms(maxDepth: number, id: WaterId = "lake"): WaterUniforms {
   return {
+    uWaterTakes: { value: new THREE.Vector3(...STYLES[id].takes) },
+    uWaterSinks: { value: new THREE.Vector3(...STYLES[id].sinks) },
     uWaterShallow: { value: new THREE.Color() },
     uWaterDeep: { value: new THREE.Color() },
     uWaterDensity: { value: 0.3 },
@@ -162,7 +171,7 @@ export function applyCaustics(mat: THREE.Material, ctx: RenderCtx): void {
   mat.customProgramCacheKey = () => baseKey + CAUSTIC_KEY;
 }
 
-const WATER_KEY = "|water4";
+const WATER_KEY = "|water5";
 
 /** Adds water-volume absorption to a built-in material. Chains any earlier onBeforeCompile (sway, tail wag). */
 export function applyWater(mat: THREE.Material, ctx: RenderCtx): void {
@@ -211,8 +220,8 @@ const AIR_HORIZON_NIGHT = new THREE.Color().setRGB(0.08, 0.1, 0.16, THREE.SRGBCo
 const GOLD = new THREE.Color(1, 0.62, 0.3);
 
 /** Sets the shared uniforms that follow the time of day, season and clarity (all but the sky colours). */
-export function setWaterLight(u: WaterUniforms, env: Pick<Environment, "light" | "season" | "visibilityM">, style: GfxStyle): WaterLook {
-  const look = waterLook(env, style);
+export function setWaterLight(u: WaterUniforms, env: Pick<Environment, "light" | "season" | "visibilityM">, style: GfxStyle, id: WaterId = "lake"): WaterLook {
+  const look = waterLook(env, style, id);
   u.uWaterShallow.value.setRGB(...look.shallow, THREE.SRGBColorSpace);
   u.uWaterDeep.value.setRGB(...look.deep, THREE.SRGBColorSpace);
   u.uWaterDensity.value = look.density;
@@ -259,7 +268,7 @@ export function buildWater(ctx: RenderCtx): { update(env: Environment, cameraY: 
   return {
     update(env, cameraY) {
       const u = ctx.water;
-      const look = setWaterLight(u, env, ctx.gfx.style);
+      const look = setWaterLight(u, env, ctx.gfx.style, w.shape);
       const t = dayness(env.light);
       const gold = goldenHour(env.light);
       dome.visible = cameraY <= 0;
@@ -267,7 +276,7 @@ export function buildWater(ctx: RenderCtx): { update(env: Environment, cameraY: 
       u.uAirHorizon.value.copy(AIR_HORIZON_NIGHT).lerp(AIR_HORIZON_DAY, t);
       u.uAirHorizon.value.lerp(golden.setRGB(1, 0.55, 0.26), gold * 0.75);
       if (cameraY > 0) background.copy(u.uAirHorizon.value);
-      else background.setRGB(...absorptionColor(Math.max(0, -cameraY), look, w.maxDepth), THREE.SRGBColorSpace);
+      else background.setRGB(...absorptionColor(Math.max(0, -cameraY), look, u.uWaterMaxDepth.value), THREE.SRGBColorSpace);
       uniforms.uSky.value.copy(NIGHT_SKY).lerp(DAY_SKY, t);
       uniforms.uSkyEdge.value.copy(NIGHT_SKY_EDGE).lerp(DAY_SKY_EDGE, t).lerp(golden.setRGB(1, 0.5, 0.22), gold * 0.8);
     },
@@ -292,20 +301,18 @@ const SHAFT_BOX = 24; // shafts wrap in a box this wide around the camera
 const SHAFT_LEN = 9;
 
 const shaftVertex = /* glsl */ `
-attribute vec3 aShaft; // x, z offset in the wrap box; width
+attribute vec4 aShaft; // x and z at the surface; width; how deep it reaches before the bed swallows it
 attribute float aPhase;
 uniform vec3 uCam;
 uniform vec3 uAxis;     // unit, pointing down along the refracted sun ray
-uniform float uBox;
 uniform float uLen;
 varying vec2 vUv;
 varying float vPhase;
 varying float vDepth;
+varying float vReach;
 varying float vDist;
 void main() {
-  // wrap each shaft into a box centred on the camera so they never run out
-  vec2 base = uCam.xz + mod(aShaft.xy - uCam.xz + 0.5 * uBox, uBox) - 0.5 * uBox;
-  vec3 top = vec3(base.x, -0.02, base.y);
+  vec3 top = vec3(aShaft.x, -0.02, aShaft.y);
   vec3 along = uAxis * (position.y * uLen);       // position.y in 0..1
   vec3 mid = top + uAxis * (0.5 * uLen);
   vec3 side = normalize(cross(uAxis, normalize(uCam - mid))) * aShaft.z;
@@ -313,6 +320,7 @@ void main() {
   vUv = vec2(position.x + 0.5, position.y);
   vPhase = aPhase;
   vDepth = -world.y;
+  vReach = aShaft.w;
   vDist = distance(world, uCam);
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }`;
@@ -326,36 +334,48 @@ uniform sampler2D uNoise;
 varying vec2 vUv;
 varying float vPhase;
 varying float vDepth;
+varying float vReach;
 varying float vDist;
 void main() {
+  if (vReach <= 0.0) discard; // it would stand in the bank
   float edge = sin(vUv.x * 3.14159);
   edge *= edge;
   float flicker = texture2D(uNoise, vec2(vUv.x * 0.35 + vPhase, vUv.y * 0.12 - uTime * 0.025)).r;
   flicker = 0.45 + 0.9 * flicker;
-  float fall = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.35, 1.0, vUv.y)) * exp(-vDepth * 0.28);
+  float fall = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.35, 1.0, vUv.y)) * exp(-vDepth * 0.28) * (1.0 - smoothstep(0.35 * vReach, 0.85 * vReach, vDepth));
   float near = smoothstep(0.8, 3.0, vDist);       // a shaft hugging the lens would fill the screen
   float fog = exp(-vDist * uWaterDensity * 0.9);
   float a = edge * flicker * fall * near * fog * uStrength;
   gl_FragColor = vec4(uTint, a); // additive blending multiplies by alpha itself
 }`;
 
-/** Sunlight shafts hanging from the surface (additive, noise-scrolled, depth-faded). Stylised look only; empty on low. */
-export function buildShafts(ctx: RenderCtx): { update(env: Environment, cam: THREE.Vector3): void; dispose(): void } {
+/** The shafts' colour in the lake; elsewhere it leans to the colour of the water there. */
+const SHAFT_TINT: RGB = [0.85, 0.95, 0.8];
+
+export interface Shafts {
+  update(env: Environment, cam: THREE.Vector3): void;
+  setWater(id: WaterId): void;
+  dispose(): void;
+}
+
+/** Sunlight shafts hanging from the surface (additive, noise-scrolled, depth-faded), clear of the bed of `world`. Stylised look only; empty on low. */
+export function buildShafts(ctx: RenderCtx, world: World | null = ctx.sim.world): Shafts {
   const n = ctx.gfx.style === "stylised" ? shaftCount(ctx.gfx.quality) : 0;
-  if (n === 0) return { update() {}, dispose() {} };
+  if (n === 0) return { update() {}, setWater() {}, dispose() {} };
   const rng = ctx.rng(4242);
   const quad = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0); // x -0.5..0.5, y 0..1
   const g = new THREE.InstancedBufferGeometry();
   g.index = quad.index;
   g.setAttribute("position", quad.getAttribute("position"));
   g.setAttribute("uv", quad.getAttribute("uv"));
-  const shaft = new Float32Array(n * 3);
+  const spots: { x: number; z: number; width: number }[] = [];
   const phase = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    shaft.set([(rng() - 0.5) * SHAFT_BOX, (rng() - 0.5) * SHAFT_BOX, 0.6 + rng() * 1.6], i * 3);
+    spots.push({ x: (rng() - 0.5) * SHAFT_BOX, z: (rng() - 0.5) * SHAFT_BOX, width: 0.6 + rng() * 1.6 });
     phase[i] = rng() * 10;
   }
-  g.setAttribute("aShaft", new THREE.InstancedBufferAttribute(shaft, 3));
+  const shaft = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4).setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute("aShaft", shaft);
   g.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phase, 1));
   g.instanceCount = n;
   const noise = noiseTexture(ctx.rng(4343));
@@ -364,12 +384,11 @@ export function buildShafts(ctx: RenderCtx): { update(env: Environment, cam: THR
     uniforms: {
       uCam: { value: new THREE.Vector3() },
       uAxis: { value: axis },
-      uBox: { value: SHAFT_BOX },
       uLen: { value: SHAFT_LEN },
       uTime: ctx.uTime,
       uStrength: { value: 0 },
       uWaterDensity: ctx.water.uWaterDensity,
-      uTint: { value: new THREE.Color(0.85, 0.95, 0.8) },
+      uTint: { value: new THREE.Color(...SHAFT_TINT) },
       uNoise: { value: noise },
     },
     vertexShader: shaftVertex,
@@ -383,10 +402,29 @@ export function buildShafts(ctx: RenderCtx): { update(env: Environment, cam: THR
   m.frustumCulled = false;
   ctx.scene.add(m);
   quad.dispose();
+  /** into a box centred on the camera, so the shafts never run out */
+  const wrap = (at: number, cam: number): number => cam + (((((at - cam) / SHAFT_BOX + 0.5) % 1) + 1) % 1) * SHAFT_BOX - 0.5 * SHAFT_BOX;
+  const setWater = (id: WaterId): void => {
+    const here = new THREE.Color(STYLES[id].shallow), lake = new THREE.Color(STYLES.lake.shallow), lean = (k: "r" | "g" | "b"): number => Math.sqrt(here[k] / lake[k]);
+    (mat.uniforms.uTint!.value as THREE.Color).setRGB(SHAFT_TINT[0] * lean("r"), SHAFT_TINT[1] * lean("g"), SHAFT_TINT[2] * lean("b"));
+  };
+  if (world) setWater(world.shape);
   return {
+    setWater,
     update(env, cam) {
       refractedSun(ctx.water.uSunDir.value, axis).negate();
       mat.uniforms.uCam!.value.copy(cam);
+      spots.forEach((s, i) => {
+        const x = wrap(s.x, cam.x), z = wrap(s.z, cam.z);
+        let reach = 1e3;
+        if (world) {
+          // the bed under the opening, and where the slanting shaft comes down on it
+          const under = Math.max(0, world.depthAt(x, z)), slant = -under / axis.y;
+          reach = Math.max(0, Math.min(under, world.depthAt(x + axis.x * slant, z + axis.z * slant)));
+        }
+        shaft.setXYZW(i, x, z, s.width, reach);
+      });
+      shaft.needsUpdate = true;
       const under = cam.y < 0 ? 1 : 0;
       mat.uniforms.uStrength!.value = 0.45 * dayness(env.light) * under;
     },

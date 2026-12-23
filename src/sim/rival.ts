@@ -4,6 +4,7 @@ import { hunger, lengthM, type PikeInput, type PikeState } from "./pike";
 import { preySpeed } from "./prey";
 import { pikeSenses } from "./sensing";
 import type { Simulation } from "./simulation";
+import { reedShelterY } from "./world";
 
 export type RivalMode = "hold" | "hunt" | "patrol" | "flee" | "rest";
 
@@ -24,7 +25,7 @@ export function makeRivalMemory(home: Vec3): RivalMemory {
 
 const coverCache = new WeakMap<Simulation["world"], Vec3[]>();
 
-/** Cover points: centres of reed and weed patches dense enough to hide in (the world is static, so cached). */
+/** Cover points: centres of reed and weed patches dense enough to hide in, and a water's own lairs (the world is static, so cached). */
 export function coverPoints(sim: Simulation): Vec3[] {
   const w = sim.world;
   const cached = coverCache.get(w);
@@ -32,13 +33,15 @@ export function coverPoints(sim: Simulation): Vec3[] {
   const maxR = w.size / 2 - sim.p.rival.coverEdgeMarginM;
   const out: Vec3[] = [];
   const consider = (x: number, z: number, y: number): void => {
-    if (w.shape === "river" ? w.edgeDist(x, z) < sim.p.rival.coverEdgeMarginM : Math.hypot(x, z) > maxR) return;
+    if (w.round ? Math.hypot(x, z) > maxR : w.edgeDist(x, z) < sim.p.rival.coverEdgeMarginM) return;
     const floor = w.bottomY(x, z);
     const pos = v3(x, Math.min(-sim.p.rival.homeSurfaceClearanceM, Math.max(y, floor + sim.p.rival.homeFloorClearanceM)), z);
     if (w.coverAt(pos) >= sim.p.rival.homeMinCover) out.push(pos);
   };
-  for (const r of w.reeds) consider(r.x, r.z, -r.height * 0.5);
+  for (const r of w.reeds) consider(r.x, r.z, reedShelterY(r));
   for (const k of w.weeds) consider(k.x, k.z, w.bottomY(k.x, k.z) + k.height * 0.5);
+  // beside a boulder, a wall, a sunken tree or a wreck
+  for (const l of w.lairs) if (w.edgeDist(l.x, l.z) >= sim.p.rival.coverEdgeMarginM) out.push(v3(l.x, Math.min(-sim.p.rival.homeSurfaceClearanceM, l.y), l.z));
   coverCache.set(w, out);
   return out;
 }
@@ -78,6 +81,11 @@ function steer(sim: Simulation, pk: PikeState, to: Vec3, throttle: number, burst
   const dz = to.z - pk.pos.z;
   const yawErr = angleDiff(Math.atan2(dz, dx), pk.yaw);
   const pitchErr = Math.atan2(to.y - pk.pos.y, Math.hypot(dx, dz)) - pk.pitch;
+  if (throttle > 0 && sim.world.flows) {
+    // as much harder as the current pushes, or a small pike never gets home against it
+    const c = sim.world.currentAt(pk.pos.x, pk.pos.y, pk.pos.z);
+    throttle = Math.min(1, throttle + Math.hypot(c.x, c.z) / (sim.p.pike.maxSustainedBL * lengthM(pk)));
+  }
   return { throttle, yawRate: clamp(yawErr * gain, -1, 1), pitchRate: clamp(pitchErr * gain, -1, 1), burst };
 }
 

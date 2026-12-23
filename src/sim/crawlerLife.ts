@@ -95,7 +95,7 @@ function worstThreat(f: PreyState, pikes: readonly PikeState[], enemies: readonl
   return worst;
 }
 
-/** The nearest place to hide: under a log, or inside a reed or weed bed. Each animal has its own spot there. */
+/** The nearest place to hide: under a log, against a stone, in what lies about, or inside a reed or weed bed. Each animal has its own spot there. */
 function findDen(f: PreyState, world: World): { x: number; z: number } | null {
   let best: { x: number; z: number } | null = null;
   let bestD = DEN_RANGE_M;
@@ -112,6 +112,8 @@ function findDen(f: PreyState, world: World): { x: number; z: number } | null {
     best = at;
   };
   for (const l of world.logs) offer(l.x, l.z, 0.3, 0.6);
+  for (const s of world.solids) if (s.kind !== "ridge") offer(s.x, s.z, s.r + 0.2, 0.7);
+  for (const j of world.junk) offer(j.x, j.z, 0.4, 0.6);
   for (const w of world.weeds) offer(w.x, w.z, w.radius, 1);
   for (const r of world.reeds) offer(r.x, r.z, r.radius, 1);
   return best;

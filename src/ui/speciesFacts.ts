@@ -15,7 +15,7 @@ const BLURB: Record<string, string> = {
   tench: "Thick, slimy and at home in the weeds.",
   ruffe: "Tiny and spiny, and easily overlooked.",
   zander: "Glassy eyes that see farther than any other fish here.",
-  asp: "The fastest swimmer in the lake.",
+  asp: "The fastest swimmer of them all.",
   burbot: "A bottom prowler with a whisker on its chin.",
   eel: "A ribbon of muscle with a taste for crayfish.",
   wels: "The giant. Eats anything that fits, pike included.",

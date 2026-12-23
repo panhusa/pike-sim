@@ -10,20 +10,19 @@ import { restBlockers, restFor } from "./sim/rest";
 import { parseSave, toSaveFile } from "./sim/save";
 import { Minimap } from "./ui/minimap";
 import { presetSettings, type SimSettings } from "./sim/settings";
-import type { MapShape } from "./sim/world";
 import { placePlayerNearPrey, Simulation, type SimEvent } from "./sim/simulation";
 import { AdaptiveResolution, stepPlan } from "./ui/frameBudget";
 import { GameSession } from "./ui/gameSession";
 import { BurstOutcomes, catchText } from "./ui/outcome";
 import { hideOverlay } from "./ui/dom";
-import type { NewLifeConfig } from "./ui/newLife";
+import { slotName, type NewLifeConfig } from "./ui/newLife";
 import { showDeath, showLoading, showOnlineDeath, showPause } from "./ui/screens";
 import type { SettingsPrefs } from "./ui/settingsRows";
-import { showStart, type StartMenu } from "./ui/startMenu";
+import { showStart, type SharedWater, type StartMenu } from "./ui/startMenu";
 import { isTouchDevice, loadControlMode, mountTouchControls, requestMotionPermission, saveControlMode, type ControlMode, type TouchControls, type TouchInput } from "./ui/touch";
 import { persistDeath, persistNewLife } from "./ui/policy";
 import { browserStorage, type SaveStore } from "./ui/storage";
-import { listSlots, migrateV1, slotStore } from "./ui/slots";
+import { lifeOf, listSlots, migrateV1, slotStore } from "./ui/slots";
 import { GamepadInput, type PadState } from "./ui/gamepad";
 import { openPadSetup, padSetupOpen } from "./ui/padSetup";
 import { BLOCKER_TEXT, MISS_TEXT, pulseStomach, say, updateHud } from "./ui/hud";
@@ -303,7 +302,7 @@ async function enter(next: Simulation): Promise<boolean> {
     view = null;
     sim = null; // nothing renders or steps until the new scene is warm
     mode = "loading";
-    showLoading(overlay);
+    showLoading(overlay, next.world.shape);
     if (!touchOn) lockPointer(); // still inside the click that started the life
     await nextPaint();
     if (token !== enterToken) return false;
@@ -400,9 +399,9 @@ function newLife(settings: SimSettings, seed: number): void {
 }
 
 // --- multiplayer flow ---
-async function hostGame(name: string, map: MapShape = "lake", chill = true, growthMul = 1, start: { startEgg: boolean; startCm?: number } = { startEgg: false }): Promise<void> {
+async function hostGame(name: string, water: SharedWater): Promise<void> {
   myName = saveName(name);
-  const { host, sim: s, code } = await openLake(myName, { map, chill, growthMul, start, place: placeStart });
+  const { host, sim: s, code } = await openLake(myName, { ...water, place: placeStart });
   net = { kind: "host", host };
   pendingPermission = motionPermission();
   void enter(s).then((ok) => ok && say(`Your code is ${code}. Friends join with it.`, 12000));
@@ -414,11 +413,11 @@ async function joinGame(name: string, rawCode: string): Promise<void> {
   guest.onClosed = () => {
     if (net?.kind !== "guest") return;
     leaveOnline();
-    say("The host closed the lake", 8000);
+    say("The host closed the game", 8000);
   };
   net = { kind: "guest", guest };
   pendingPermission = motionPermission();
-  void enter(guest.sim).then((ok) => ok && say(`Joined lake ${code}`));
+  void enter(guest.sim).then((ok) => ok && say(`Joined ${code}`));
 }
 
 function leaveOnline(): void {
@@ -473,9 +472,16 @@ function openMenu(): void {
     saveStorage !== null,
     {
       onContinue(x) {
+        let life: Simulation;
+        try {
+          life = lifeOf(x);
+        } catch (e) {
+          console.warn("save cannot be continued", e);
+          return alert(`${slotName(x)} is damaged and cannot be continued.`);
+        }
         store = slotStore(saveStorage, x.map, x.n);
         pendingPermission = motionPermission();
-        void enter(x.sim);
+        void enter(life);
       },
       onNew(c) {
         store = slotStore(saveStorage, c.map, c.slot);
@@ -526,7 +532,7 @@ function pause(): void {
       openMenu();
     },
     settingsPrefs(),
-    net ? (net.kind === "host" ? `You are hosting lake ${net.host.code}.` : "You are in a friend's lake.") : undefined,
+    net ? (net.kind === "host" ? `You are hosting under the code ${net.host.code}.` : "You are in a friend's water.") : undefined,
   );
 }
 
@@ -539,7 +545,7 @@ function die(noOffspring = false, persist = true): void {
     game.death();
     if (document.pointerLockElement) document.exitPointerLock?.();
     const killer = pl?.killedBy !== undefined ? playerName(pl.killedBy) : null;
-    const cause = pl?.deathCause === "caught" ? "An angler landed you. Into the keep net!" : pl?.deathCause === "heron" ? "A heron speared you." : pl?.deathCause === "otter" ? "An otter caught you." : pl?.deathCause === "predator" ? (pl.lengthCm < 3 ? "Something on the lakebed ate you while you were tiny." : "A big predatory fish got you.") : pl?.deathCause === "plague" ? "Crayfish plague, caught from a signal crayfish." : killer ? `${killer} ate you.` : pl?.deathCause === "starvation" ? "You starved." : "A bigger pike got you.";
+    const cause = pl?.deathCause === "caught" ? "An angler landed you. Into the keep net!" : pl?.deathCause === "heron" ? "A heron speared you." : pl?.deathCause === "otter" ? "An otter caught you." : pl?.deathCause === "predator" ? (pl.lengthCm < 3 ? "Something on the bottom ate you while you were tiny." : "A big predatory fish got you.") : pl?.deathCause === "plague" ? "Crayfish plague, caught from a signal crayfish." : killer ? `${killer} ate you.` : pl?.deathCause === "starvation" ? "You starved." : "A bigger pike got you.";
     return showOnlineDeath(overlay, cause, game.points, respawnOnline, leaveOnline);
   }
   const s = lifeSummary(sim);
@@ -589,7 +595,7 @@ function simulate(s: Simulation, pl: PikeState, frameDt: number): string {
   if (touchIn && !touchIn.rest) restLatch = false;
   if (pad.connected && !pad.rest && !keys.has("KeyR")) restLatch = false;
   const restHeld = keys.has("KeyR") || !!touchIn?.rest || pad.rest;
-  if (restHeld && !restLatch && net) blockedText = "No resting in a shared lake";
+  if (restHeld && !restLatch && net) blockedText = "No resting in shared water";
   else if (restHeld && !restLatch) {
     const blockers = restBlockers(s).filter((b) => b !== "dead");
     if (blockers.length === 0) {
@@ -622,7 +628,7 @@ function playerName(pikeId: number): string | null {
 }
 function updateOnlineHud(s: Simulation, pl: PikeState, v: PikeScene): void {
   const players = onlinePlayers(net);
-  const label = net?.kind === "host" ? `Lake ${net.host.code} · ${players.length} player${players.length === 1 ? "" : "s"}` : `Online · ${players.length} players`;
+  const label = net?.kind === "host" ? `Code ${net.host.code} · ${players.length} player${players.length === 1 ? "" : "s"}` : `Online · ${players.length} players`;
   onlineHud.update(players, s, pl, v, label, game.points);
 }
 

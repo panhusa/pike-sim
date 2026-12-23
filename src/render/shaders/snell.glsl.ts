@@ -108,7 +108,7 @@ void main() {
   // the mirrored lake: lit water going down, brighter where a ripple throws the view toward the lit shallows
   vec3 lake = waterInscatter(normalize(vec3(back.x, back.y * 0.6, back.z))) * (0.82 + 2.2 * max(0.0, g.x + g.y));
   vec3 col = mix(sky, lake, mirror);
-  vec3 f = 1.0 - exp(-uWaterDensity * dist * vec3(1.35, 1.0, 1.08));
+  vec3 f = 1.0 - exp(-uWaterDensity * dist * uWaterTakes);
   gl_FragColor = vec4(mix(col, waterInscatter(v), f), 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

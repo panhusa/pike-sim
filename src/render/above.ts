@@ -3,6 +3,7 @@ import type { RenderCtx } from "./ctx";
 import { buildShore, haze } from "./shore";
 import { landHeight } from "./bedGrid";
 import { noiseGlsl } from "./shaders/noise.glsl";
+import { STYLES } from "./waterStyle";
 
 const SKY_R = 380;
 const LAND_OUT = 300;
@@ -66,9 +67,7 @@ export function buildAbove(ctx: RenderCtx): { owns(o: THREE.Object3D): boolean; 
   landGeo.rotateX(-Math.PI / 2);
   const lp = landGeo.attributes.position!;
   const lc = new Float32Array(lp.count * 3);
-  const grass = new THREE.Color(0x56683a);
-  const dry = new THREE.Color(0x7a7a45);
-  const mud = new THREE.Color(0x4f5b34);
+  const [mud, grass, dry] = STYLES[w.shape].land.map((k) => new THREE.Color(k)) as [THREE.Color, THREE.Color, THREE.Color];
   const c = new THREE.Color();
   for (let i = 0; i < lp.count; i++) {
     const x = lp.getX(i);

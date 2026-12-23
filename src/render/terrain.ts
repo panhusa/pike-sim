@@ -3,12 +3,13 @@ import { OUTLINE_FRAC, OUTLINE_LAYER, outlineMaterial } from "./outline";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { seededRng, type RenderCtx } from "./ctx";
 import { litterColor, litterPars } from "./shaders/litter.glsl";
-import { GridCull, InstanceCull, type CullView } from "./cull";
-import { bedSegments, groundY } from "./bedGrid";
+import { ColumnCull, GridCull, InstanceCull, type CullView } from "./cull";
+import { bedGrid } from "./bedGrid";
 import { GROUND_TILE_M, GROUND, groundMix, groundUniforms, type GroundUniforms } from "./groundTextures";
 import { lakebedColor, lakebedFragmentPars, lakebedNormal, lakebedVertex, lakebedVertexPars, rockColor, rockFragmentPars, rockNormal, rockVertex, rockVertexPars } from "./shaders/lakebed.glsl";
 import type { World } from "../sim/world";
 import { applyCaustics, applyWater } from "./water";
+import { STYLES } from "./waterStyle";
 
 const BARK_TILE_M = GROUND_TILE_M[GROUND.bark]!;
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
@@ -109,10 +110,10 @@ export function bedMaterial(ground: GroundUniforms): THREE.MeshStandardMaterial 
   return m;
 }
 
-/** Weathered stone, or bark, with moss on what faces up. */
-export function rockMaterial(ground: GroundUniforms, bark = false): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: bark ? 1 : 0.95 });
-  if (bark) m.defines = { ...m.defines, ROCK_BARK: "" };
+/** Weathered stone, bark, or a wall laid of stones (these two by the geometry's uv: m round or along, and up), with moss on what faces up. */
+export function rockMaterial(ground: GroundUniforms, kind: "stone" | "bark" | "blocks" = "stone"): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: kind === "bark" ? 1 : 0.95 });
+  if (kind !== "stone") m.defines = { ...m.defines, [kind === "bark" ? "ROCK_BARK" : "ROCK_BLOCKS"]: "" };
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, ground);
     shader.vertexShader = shader.vertexShader
@@ -123,28 +124,38 @@ export function rockMaterial(ground: GroundUniforms, bark = false): THREE.MeshSt
       .replace("#include <color_fragment>", `#include <color_fragment>${rockColor}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${rockNormal}`);
   };
-  m.customProgramCacheKey = () => "rock2" + (bark ? "b" : "");
+  m.customProgramCacheKey = () => `rock4${kind}`;
   return m;
 }
 
+/** The bed's triangles (bedGrid), column after column; those of a wide water row after row, as GridCull wants them. */
+export function bedGeometry(w: World): THREE.BufferGeometry {
+  const b = bedGrid(w), rows = b.nz + 1, count = (b.nx + 1) * rows;
+  const pos = new Float32Array(count * 3);
+  for (let i = 0, k = 0; i <= b.nx; i++) for (let j = 0; j < rows; j++, k += 3) pos.set([b.x(i), b.y(i, j), b.z(i, j)], k);
+  const idx = new Uint32Array(b.nx * b.nz * 6);
+  for (let i = 0; i < b.nx; i++)
+    for (let j = 0; j < b.nz; j++) {
+      const at = i * rows + j;
+      idx.set([at, at + 1, at + rows, at + 1, at + rows + 1, at + rows], (w.channel ? i * b.nz + j : j * b.nx + i) * 6);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  return g;
+}
+
 /**
- * Where each vertex of the bed grid (`y`: its heights, seg x seg cells) lies in the ground textures, in metres. Laid
- * straight from above, a steep river bank would stretch its pattern, so on the river the way across is measured along
- * the slope, outwards from the middle of the channel.
+ * Where each vertex of the bed lies in the ground textures, in metres. Laid straight from above, a steep river bank
+ * would stretch its pattern, so in a channel the way across is measured along the slope, outwards from the middle.
  */
-export function groundCoords(w: World, y: ArrayLike<number>, seg: number): Float32Array {
-  const n = seg + 1, e = w.size / seg, half = w.size / 2;
-  const out = new Float32Array(n * n * 2);
-  for (let c = 0; c < n; c++) {
-    const x = c * e - half;
-    const mid = w.shape === "river" ? Math.min(seg, Math.max(0, Math.round((w.centreZ(x) + half) / e))) : -1;
-    for (let r = 0; r < n; r++) out.set([x, r * e - half], (r * n + c) * 2);
-    if (mid < 0) continue;
-    for (const dir of [1, -1])
-      for (let r = mid + dir; r >= 0 && r < n; r += dir) {
-        const i = r * n + c, j = i - dir * n;
-        out[i * 2 + 1] = out[j * 2 + 1]! + dir * Math.hypot(e, y[i]! - y[j]!);
-      }
+export function groundCoords(w: World): Float32Array {
+  const b = bedGrid(w), rows = b.nz + 1, mid = b.nz / 2;
+  const out = new Float32Array((b.nx + 1) * rows * 2);
+  for (let i = 0; i <= b.nx; i++) {
+    for (let j = 0; j < rows; j++) out.set([b.x(i), b.z(i, j)], (i * rows + j) * 2);
+    if (!w.channel) continue;
+    for (const dir of [1, -1]) for (let j = mid + dir; j >= 0 && j < rows; j += dir) out[(i * rows + j) * 2 + 1] = out[(i * rows + j - dir) * 2 + 1]! + dir * Math.hypot(b.z(i, j) - b.z(i, j - dir), b.y(i, j) - b.y(i, j - dir));
   }
   return out;
 }
@@ -179,33 +190,31 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   };
 
   // Lakebed plane.
-  const seg = bedSegments(w);
-  const g = new THREE.PlaneGeometry(w.size, w.size, seg, seg);
-  g.rotateX(-Math.PI / 2);
+  const g = bedGeometry(w);
   geos.push(g);
   const pos = g.attributes.position!;
   const col = new Float32Array(pos.count * 3);
   const mix = new Float32Array(pos.count * 4);
-  const wet = new THREE.Color(0.5, 0.5, 0.5); // the texture's own colour
-  const deepTone = new THREE.Color(0.36, 0.37, 0.36);
-  const bank = new THREE.Color(0.32, 0.42, 0.2);
+  const style = STYLES[w.shape];
+  const wet = new THREE.Color(...style.ground.tint); // over the texture; 0.5 is its own colour
+  const deepTone = new THREE.Color(...style.ground.deep);
+  const bank = w.basin ? new THREE.Color(style.land[1]) : new THREE.Color(0.32, 0.42, 0.2);
   const c = new THREE.Color();
-  const e = w.size / seg;
+  const e = 0.9;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const d = w.depthAt(x, z);
     const dry = d <= 0;
-    pos.setY(i, groundY(w, x, z));
     const slope = Math.hypot(w.depthAt(x + e, z) - w.depthAt(x - e, z), w.depthAt(x, z + e) - w.depthAt(x, z - e)) / (2 * e);
-    const k = groundMix(x, z, d, slope);
+    const k = groundMix(x, z, d, slope, style.ground);
     if (dry) c.copy(bank);
     else c.copy(wet).lerp(deepTone, clamp01(d / (w.maxDepth * 0.8)));
     mix.set(dry ? [k.gravel * 0.5, 0, 0.8, k.tone] : [k.gravel, k.silt, k.algae, k.tone], i * 4);
     col.set([c.r, c.g, c.b], i * 3);
   }
   g.setAttribute("aMix", new THREE.BufferAttribute(mix, 4));
-  g.setAttribute("aGround", new THREE.BufferAttribute(groundCoords(w, Float32Array.from({ length: pos.count }, (_, i) => pos.getY(i)), seg), 2));
+  g.setAttribute("aGround", new THREE.BufferAttribute(groundCoords(w), 2));
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   g.computeVertexNormals();
   const bedMat = bedMaterial(ground);
@@ -213,10 +222,10 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   const bed = new THREE.Mesh(g, bedMat);
   bed.name = "lakebed";
   add(bed);
-  const culls: Array<{ update(v: CullView): void }> = [new GridCull(g, w.size, seg)];
+  const culls: Array<{ update(v: CullView): void }> = [w.channel ? new ColumnCull(g, bedGrid(w)) : new GridCull(g, w.size, bedGrid(w).nx)];
 
   // Stones: three variants, denser in the shallows.
-  const stoneCount = Math.round((low ? 300 : 600) * Math.min(3, w.areaMul));
+  const stoneCount = Math.round((low ? 300 : 600) * Math.min(3, w.areaMul) * style.stones);
   const sr = ctx.rng(4242);
   const stoneMat = rockMaterial(ground);
   finish(stoneMat);
@@ -224,13 +233,17 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   const tint = new THREE.Color();
   const spots: { x: number; z: number; s: number }[] = [];
   for (let guard = 0; spots.length < stoneCount && guard < stoneCount * 40; guard++) {
-    const a = sr() * Math.PI * 2;
-    const rad = Math.sqrt(sr()) * (w.size / 2) * 0.96;
-    const x = Math.cos(a) * rad;
-    const z = Math.sin(a) * rad;
-    if (w.shape === "river" && !w.inWater(x, z)) continue;
+    let x: number, z: number;
+    if (w.basin) ({ x, z } = w.scatter({ range: (lo, hi) => lo + (hi - lo) * sr() }));
+    else {
+      const a = sr() * Math.PI * 2;
+      const rad = Math.sqrt(sr()) * (w.size / 2) * 0.96;
+      x = Math.cos(a) * rad;
+      z = Math.sin(a) * rad;
+    }
+    if (!w.round && w.edgeDist(x, z) < 0.3) continue;
     const shallow = 1 - w.depthAt(x, z) / w.maxDepth;
-    if (sr() > 0.12 + 0.88 * shallow * shallow) continue;
+    if (sr() > 0.12 + 0.88 * shallow * shallow && !(w.flows && w.basin)) continue; // a current keeps the deep clean too
     spots.push({ x, z, s: 0.05 + Math.pow(sr(), 2.4) * 0.28 });
   }
   const perVariant = [0, 1, 2].map((v) => spots.filter((_, i) => i % 3 === v));
@@ -256,7 +269,7 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   });
 
   // Sunken logs.
-  const logMat = rockMaterial(ground, true);
+  const logMat = rockMaterial(ground, "bark");
   finish(logMat);
   const lr = ctx.rng(5353);
   for (const l of w.logs) {
@@ -290,12 +303,13 @@ export function buildTerrain(ctx: RenderCtx): { update(view: CullView): void; di
   tmp.rotation.order = "YXZ";
   let n = 0;
   for (const r of w.reeds) {
+    if (w.flows && w.basin && w.currentAt(r.x, -0.2, r.z).x > 0.25) continue; // swept away
     for (let i = 0; i < perReed; i++) {
       const a = tr() * Math.PI * 2;
       const d = Math.sqrt(tr()) * r.radius * 1.5;
       const x = r.x + Math.cos(a) * d;
       const z = r.z + Math.sin(a) * d;
-      if (w.shape === "river" ? !w.inWater(x, z) : Math.hypot(x, z) > (w.size / 2) * 0.97) continue;
+      if (w.round ? Math.hypot(x, z) > (w.size / 2) * 0.97 : !w.inWater(x, z)) continue;
       const s = 0.05 + tr() * 0.055; // m
       const slim = tr() < 0.35 ? 0.32 : 0.6 + tr() * 0.2; // willow, or birch and alder
       tmp.position.set(x, w.bottomY(x, z) + 0.006, z);

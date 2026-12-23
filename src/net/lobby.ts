@@ -5,7 +5,7 @@
 import { defaultParams } from "../sim/params";
 import { presetSettings } from "../sim/settings";
 import { Simulation } from "../sim/simulation";
-import type { MapShape } from "../sim/world";
+import type { WaterId } from "../sim/waters";
 import type { PikeState } from "../sim/pike";
 import { startLengthCm } from "../sim/nursery";
 import { NetHost } from "./host";
@@ -47,7 +47,8 @@ export function waitFor(cond: () => boolean, ms: number, msg: string): Promise<v
 }
 
 export interface HostOptions {
-  map: MapShape;
+  map: WaterId;
+  seed: number;
   chill: boolean;
   growthMul: number;
   start: { startEgg: boolean; startCm?: number };
@@ -64,10 +65,10 @@ export async function openLake(name: string, o: HostOptions): Promise<{ host: Ne
   } catch {
     code = makeRoomCode(); // the code may be taken: one retry with a fresh one
     t = await hostRoom(code).catch((e: unknown) => {
-      throw new Error(`Could not open a lake (${e instanceof Error ? e.message : "no connection"}). Check your internet connection.`);
+      throw new Error(`Could not host the game (${e instanceof Error ? e.message : "no connection"}). Check your internet connection.`);
     });
   }
-  const sim = new Simulation({ seed: Math.floor(Math.random() * 1e9), settings: { ...presetSettings("gentle", "permadeath", defaultParams), map: o.map, chill: o.chill, big: true, growthMul: o.growthMul, ...o.start } });
+  const sim = new Simulation({ seed: o.seed, settings: { ...presetSettings("gentle", "permadeath", defaultParams), map: o.map, chill: o.chill, big: true, growthMul: o.growthMul, ...o.start } });
   const hpl = sim.addPlayer(startLengthCm(sim.settings, sim.p));
   sim.arcade = true;
   o.place(sim, hpl);
@@ -79,15 +80,15 @@ export async function openLake(name: string, o: HostOptions): Promise<{ host: Ne
 /** Join a lake by its code: connect, handshake, and wait for the host's first snapshot. */
 export async function joinLake(name: string, rawCode: string): Promise<{ guest: NetGuest; code: string }> {
   const code = normaliseRoomCode(rawCode);
-  if (!code) throw new Error("A lake code is 5 letters and digits");
+  if (!code) throw new Error("A code is 5 letters and digits");
   const t = await joinRoom(code).catch((e: unknown) => {
     console.warn("join failed", e);
-    throw new Error(e instanceof Error && /code/.test(e.message) ? e.message : "Could not reach that lake. Check the code, and that the host still has the game open.");
+    throw new Error(e instanceof Error && /code/.test(e.message) ? e.message : "Could not reach the host. Check the code, and that the host still has the game open.");
   });
   try {
     const w = await awaitWelcome(t, name, PROTOCOL_VERSION);
     const guest = new NetGuest(t, w);
-    await waitFor(() => guest.ready, 10000, "The host did not send the lake");
+    await waitFor(() => guest.ready, 10000, "The host did not send the water");
     return { guest, code };
   } catch (e) {
     t.close();

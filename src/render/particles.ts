@@ -88,7 +88,7 @@ export function buildParticles(ctx: RenderCtx): {
   const rng = ctx.rng(606);
   const maxDepth = ctx.sim.world.maxDepth;
   const tex = dotTexture();
-  const river = ctx.sim.world.shape === "river";
+  const river = ctx.sim.world.flows;
 
   // --- marine snow
   const n = counts.snow;

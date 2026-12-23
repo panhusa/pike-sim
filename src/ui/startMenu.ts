@@ -4,28 +4,37 @@
  */
 import { createMenuScene, type MenuScene } from "../render/menuScene";
 import type { GfxSettings } from "../render/gfxSettings";
-import type { Simulation } from "../sim/simulation";
-import type { MapShape } from "../sim/world";
+import type { WaterId } from "../sim/waters";
 import { skinOf, SPECIES, speciesOf } from "../species/profiles";
 import { button, h, mount, p } from "./dom";
-import { growthSelect, mapOf, mapSelect, newLifeForm, slotName, startChoice, startSelect, type NewLifeConfig } from "./newLife";
+import { growthSelect, newLifeForm, slotName, startChoice, startSelect, waterPicker, type NewLifeConfig } from "./newLife";
 import { settingsRows, type SettingsPrefs } from "./settingsRows";
 import { silhouetteOf } from "./silhouette";
-import type { SlotSummary } from "./slots";
+import { isFilled, type FilledSlot, type SlotSummary } from "./slots";
 import { blurbOf, eatsText, huntedText, maxCmOf, rulerSteps, statsOf, titleStretch } from "./speciesFacts";
+import { chartCanvas, drawChart, waterAt } from "./waterChart";
+import { STYLES } from "../render/waterStyle";
 import "./menu.css";
+
+/** A water to share with friends. */
+export interface SharedWater {
+  map: WaterId;
+  seed: number;
+  chill: boolean;
+  growthMul: number;
+  start: { startEgg: boolean; startCm?: number };
+}
 
 export interface OnlineHandlers {
   name: string;
-  /** resolves when the lake is open; rejects with a readable message */
-  onHost(name: string, map: MapShape, chill: boolean, growthMul: number, start: { startEgg: boolean; startCm?: number }): Promise<void>;
+  /** resolves when the water is open; rejects with a readable message */
+  onHost(name: string, water: SharedWater): Promise<void>;
   onJoin(name: string, code: string): Promise<void>;
 }
 
 export interface StartHandlers {
   online?: OnlineHandlers;
-  /** continue a filled slot (its sim is parsed) */
-  onContinue(slot: SlotSummary & { sim: Simulation }): void;
+  onContinue(slot: FilledSlot): void;
   onNew(c: NewLifeConfig): void;
   /** erase a slot (already confirmed); the caller re-opens the menu */
   onDelete(slot: SlotSummary): void;
@@ -41,34 +50,29 @@ export interface StartMenu {
   step(dir: number): void;
 }
 
-type FilledSlot = SlotSummary & { sim: Simulation };
-const filled = (x: SlotSummary): x is FilledSlot => !x.empty && x.sim !== undefined;
-
 const slotLine = (x: FilledSlot): string => {
-  const mode = (x.sim.settings.chill ? "chill" : x.sim.settings.deathMode) + (x.sim.player()?.alive === false ? ", dead" : "");
-  return `${slotName(x)}: ${speciesOf(x.sim.settings.species).label}, ${x.lengthCm!.toFixed(1)} cm, ${Math.round(x.ageDays!)} days old, ${mode}`;
+  const { settings, pikes, playerId } = x.state;
+  const mode = (settings.chill ? "chill" : settings.deathMode) + (pikes.find((p) => p.id === playerId)?.alive === false ? ", dead" : "");
+  return `${slotName(x)}: ${speciesOf(settings.species).label}, ${x.lengthCm!.toFixed(1)} cm, ${Math.round(x.ageDays!)} days old, ${mode}`;
 };
 
 const confirmDelete = (x: FilledSlot): boolean => confirm(`Delete your ${x.stage} (${Math.round(x.lengthCm!)} cm) in ${slotName(x)}? This cannot be undone.`);
 
-function savedLives(slots: SlotSummary[], hd: StartHandlers): HTMLElement {
-  return h(
-    "div",
-    { className: "saves" },
-    ...slots.map((x) => {
-      const row = h("div", { className: "save" });
-      if (!filled(x)) {
-        row.append(h("span", { textContent: `${slotName(x)}: ${x.corrupt ? "empty (unreadable save)" : "empty"}` }));
-        if (x.corrupt && x.text !== undefined) row.append(button("Download", () => hd.onDownload(x.text!)));
-        return row;
-      }
-      row.append(h("span", { textContent: slotLine(x) }), button("Continue", () => hd.onContinue(x), "main"), button("Delete", () => confirmDelete(x) && hd.onDelete(x), "danger"));
-      return row;
-    }),
-  );
+/** The lives there are, each beside the chart of its water. */
+function savedLives(slots: SlotSummary[], hd: StartHandlers): { el: HTMLElement; draw(): void } {
+  const charts: [HTMLCanvasElement, FilledSlot][] = [];
+  const rows = slots.flatMap((x) => {
+    if (x.empty && !x.corrupt) return [];
+    if (!isFilled(x)) return [h("div", { className: "save" }, h("p", { textContent: `${slotName(x)}: this save cannot be read` }), button("Download", () => hd.onDownload(x.text ?? "")))];
+    const chart = chartCanvas();
+    charts.push([chart, x]);
+    return [h("div", { className: "save charted" }, chart, p(slotLine(x)), h("div", {}, button("Continue", () => hd.onContinue(x), "main"), button("Delete", () => confirmDelete(x) && hd.onDelete(x), "danger")))];
+  });
+  if (!rows.length) rows.push(p("Nothing saved yet. Every water has room for three lives."));
+  return { el: h("div", { className: "saves" }, ...rows), draw: () => charts.forEach(([c, x]) => drawChart(c, waterAt(x.map, x.state.seed, !!x.state.settings.big))) };
 }
 
-function friends(o: OnlineHandlers): HTMLElement[] {
+function friends(o: OnlineHandlers, seed: number): { els: HTMLElement[]; draw(): void } {
   const name = h("input", { value: o.name, maxLength: 16, placeholder: "Your name" });
   const code = h("input", { maxLength: 6, placeholder: "CODE", size: 7, autocapitalize: "characters", className: "code" } as Partial<HTMLInputElement>);
   const status = p("");
@@ -82,15 +86,15 @@ function friends(o: OnlineHandlers): HTMLElement[] {
     status.textContent = e instanceof Error ? e.message : String(e);
     status.className = "warn";
   };
-  const map = mapSelect();
+  const water = waterPicker("shared-water", () => seed);
   const chill = h("input", { type: "checkbox", checked: true });
   const growth = growthSelect();
   const start = startSelect();
   const hostBtn = button(
     "Host",
     () => {
-      busy(true, "Opening a lake…");
-      o.onHost(name.value, mapOf(map), chill.checked, Number(growth.value) || 1, startChoice(start.value)).catch(fail);
+      busy(true, "Opening it…");
+      o.onHost(name.value, { map: water.value(), seed, chill: chill.checked, growthMul: Number(growth.value) || 1, start: startChoice(start.value) }).catch(fail);
     },
     "main",
   );
@@ -102,17 +106,18 @@ function friends(o: OnlineHandlers): HTMLElement[] {
     },
     "main",
   );
-  return [
-    p("Share a lake with up to 5 friends: hunt the same fish, race for score, and watch out for bigger players. In a shared lake everyone is a pike."),
+  const els = [
+    p("Share a water with up to 5 friends: hunt the same fish, race for score, and watch out for bigger players. There everyone is a pike."),
     h("div", { className: "rows" }, h("label", {}, "Name", name)),
     h("h3", { textContent: "Join a friend" }),
     p("Type the code your friend reads out."),
     h("div", { className: "inline" }, code, joinBtn),
-    h("h3", { textContent: "Open your own lake" }),
-    h("div", { className: "rows" }, h("label", {}, "Water", map), h("label", {}, "Start as", start), h("label", {}, "Growth", growth), h("label", { className: "check" }, chill, "Chill (nobody can die)")),
+    h("h3", { textContent: "Open your own" }),
+    h("div", { className: "rows" }, water.el, h("label", {}, "Start as", start), h("label", {}, "Growth", growth), h("label", { className: "check" }, chill, "Chill (nobody can die)")),
     h("div", { className: "actions" }, hostBtn),
     status,
   ];
+  return { els, draw: water.draw };
 }
 
 /** Ticks of the measuring board: 0 at the nose, on the right, like a real one with the fish pushed against the stop. */
@@ -137,9 +142,9 @@ function drawRuler(el: HTMLElement, id: string): void {
 
 export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvailable: boolean, hd: StartHandlers, defaultSeed?: number): StartMenu {
   const ids = Object.keys(SPECIES);
-  const saves = slots.filter(filled);
+  const saves = slots.filter(isFilled);
   const newest = saves.reduce<FilledSlot | null>((a, b) => (!a || (b.savedAt ?? "") > (a.savedAt ?? "") ? b : a), null);
-  let current = speciesOf(newest?.sim.settings.species).id;
+  let current = speciesOf(newest?.state.settings.species).id;
 
   // --- side sheets ---
   const sheets: HTMLElement[] = [];
@@ -156,7 +161,7 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
     sheets.push(el);
     return el;
   };
-  const opens = (label: string, target: HTMLElement, cls = "plain"): HTMLButtonElement => {
+  const opens = (label: string, target: HTMLElement, cls = "plain", onOpen: () => void = () => undefined): HTMLButtonElement => {
     const b = button(
       label,
       () => {
@@ -165,6 +170,7 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
         if (wasOpen) return;
         target.hidden = false;
         opener = b;
+        onOpen();
         target.querySelector("button")!.focus({ preventScroll: true });
       },
       cls,
@@ -174,8 +180,10 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
 
   const form = newLifeForm(slots, defaultSeed);
   const lifeSheet = sheet("New life", form.el, h("div", { className: "actions" }, button("Done", closeSheet, "main")));
-  const savesSheet = sheet("Saved lives", savedLives(slots, hd));
-  const friendsSheet = hd.online ? sheet("Play with friends", ...friends(hd.online)) : null;
+  const saved = savedLives(slots, hd);
+  const savesSheet = sheet("Saved lives", saved.el);
+  const shared = hd.online ? friends(hd.online, form.seed()) : null;
+  const friendsSheet = shared ? sheet("Play with friends", ...shared.els) : null;
   const settingsSheet = sheet("Settings", h("div", { className: "rows" }, ...settingsRows(hd.prefs)));
 
   // --- who you are ---
@@ -197,9 +205,31 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
     if (c) hd.onNew(c);
   });
   const goOn = newest ? button("Continue", () => hd.onContinue(newest)) : null;
-  const change = opens("", lifeSheet, "change");
-  const showSummary = (): void => change.replaceChildren(`New life: ${form.summary(current)} `, h("u", { textContent: "Change" }));
-  form.onChange(showSummary);
+  const change = opens("", lifeSheet, "change", form.draw);
+  const chart = chartCanvas(), plan = h("span");
+  change.append(chart, plan);
+  const showSummary = (): void => plan.replaceChildren(`New life: ${form.summary(current)} `, h("u", { textContent: "Change" }));
+  const drawPlan = (): void => drawChart(chart, waterAt(form.water(), form.seed()));
+  // the picture shows the water the main button leads to: that of the life to carry on, or the one chosen for a new life
+  const goesOn = (): boolean => goOn !== null && speciesOf(newest!.state.settings.species).id === current;
+  let chosen = false, shown: WaterId | null = null;
+  const showWater = (): void => {
+    const id = goesOn() && !chosen ? newest!.map : form.water();
+    if (!scene || id === shown) return;
+    shown = id;
+    scene.setWater(id);
+    const { shallow, deep } = STYLES[id];
+    const rgb = (c: number, k = 1): string => [16, 8, 0].map((s) => Math.round(((c >> s) & 255) * k)).join(", ");
+    page.style.setProperty("--shallow", `rgb(${rgb(shallow)})`);
+    page.style.setProperty("--deepest", `rgb(${rgb(deep)})`);
+    page.style.setProperty("--shade", rgb(deep, 0.7));
+  };
+  form.onChange(() => {
+    chosen = true;
+    showSummary();
+    drawPlan();
+    showWater();
+  });
   const how = p(hd.touch ? "Stick to swim, Strike to lunge, Rest in cover." : "Mouse steers, W swims, Space strikes, H for help.", "how");
   const go = h("div", { className: "go" }, h("div", { className: "actions" }, ...(goOn ? [goOn] : []), goNew), ...(newest ? [p(slotLine(newest), "line")] : []), change, how);
   if (!storageAvailable) go.append(p("Progress will not be saved in this browser", "warn"));
@@ -220,11 +250,14 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
   strip.setAttribute("role", "radiogroup");
   strip.setAttribute("aria-label", "Animal");
 
+  // a site that hosts the game among other things names its home page in the head (deploy.sh does, on nest)
+  const home = document.querySelector('link[rel="home"]')?.getAttribute("href");
+  const brand = ["Pike", h("span", { textContent: " Simulator" })];
   const top = h(
     "header",
     { className: "topbar" },
-    h("div", { className: "brand" }, "Pike", h("span", { textContent: " Simulator" })),
-    h("nav", {}, ...(storageAvailable ? [opens("Saved lives", savesSheet)] : []), ...(friendsSheet ? [opens("Friends", friendsSheet)] : []), opens("Settings", settingsSheet)),
+    h("div", { className: "brand" }, ...(home ? [h("a", { href: home, title: "Back to the home page" }, "‹ ", ...brand)] : brand)),
+    h("nav", {}, ...(storageAvailable ? [opens("Saved lives", savesSheet, "plain", saved.draw)] : []), ...(friendsSheet ? [opens("Friends", friendsSheet, "plain", shared!.draw)] : []), opens("Settings", settingsSheet)),
   );
   const canvas = h("canvas", { className: "live" });
   canvas.setAttribute("aria-hidden", "true");
@@ -270,14 +303,14 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
       if (on) strip.scrollTo({ left: c.offsetLeft - (strip.clientWidth - c.offsetWidth) / 2, behavior: scene ? "smooth" : "auto" });
     });
     // the button you most likely want: carry on as this animal, or begin as one you have no save for
-    const goesOn = goOn !== null && speciesOf(newest!.sim.settings.species).id === id;
-    goNew.className = goesOn ? "" : "main";
-    goNew.toggleAttribute("data-default", !goesOn);
+    goNew.className = goesOn() ? "" : "main";
+    goNew.toggleAttribute("data-default", !goesOn());
     if (goOn) {
-      goOn.className = goesOn ? "main" : "";
-      goOn.toggleAttribute("data-default", goesOn);
+      goOn.className = goesOn() ? "main" : "";
+      goOn.toggleAttribute("data-default", goesOn());
     }
     fitTitle();
+    showWater();
     scene?.setSpecies(skinOf(id), dir);
   };
   function step(dir: number): void {
@@ -312,10 +345,12 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
       try {
         scene = createMenuScene(canvas, hd.gfx, matchMedia("(prefers-reduced-motion: reduce)").matches, () => page.classList.add("lit"));
         layout();
+        showWater();
         scene.setSpecies(skinOf(current), 1);
       } catch (e) {
         console.warn("start screen picture unavailable", e);
       }
+      drawPlan();
     }, 0),
   );
   return { step };

@@ -27,6 +27,8 @@ import { Simulation, placePlayerNearPrey } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
 import { placeInWeedBed, startLengthCm } from "../src/sim/nursery";
 import type { MapShape } from "../src/sim/world";
+import { WATER_IDS, waterParams, type WaterId } from "../src/sim/waters";
+import { buildScenery } from "../src/render/scenery";
 
 const memStorage = (init: Record<string, string> = {}): Storage => {
   const m = new Map(Object.entries(init));
@@ -549,6 +551,35 @@ describe("post chain and quality", () => {
     expect(shaftCount("high")).toBe(24);
     expect(shaftCount("low")).toBe(0);
   });
+  it("light shafts stand in the water only, fade out above the bed and take the water's colour", () => {
+    const shafts = (id: WaterId) => {
+      const world = new World(defaultParams.world, 11, id, true), scene = new THREE.Scene();
+      const ctx = { scene, gfx: { style: "stylised", quality: "high" }, uTime: { value: 0 }, water: createWaterUniforms(world.maxDepth, id), rng: (salt: number) => seededRng(salt), sim: { world } } as unknown as RenderCtx;
+      const part = buildShafts(ctx), mesh = scene.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+      return { world, part, at: mesh.geometry.attributes.aShaft!, tint: mesh.material.uniforms.uTint!.value as THREE.Color };
+    };
+    const env = { light: 0.8, season: "summer", visibilityM: 6 } as never;
+    for (const id of ["lake", "tarn", "stream"] as const) {
+      const { world, part, at } = shafts(id);
+      let lit = 0, dry = 0;
+      for (const cam of [new THREE.Vector3(3, -1, 0), new THREE.Vector3(-world.size * 0.3, -0.6, world.basin?.line?.z(-world.size * 0.3) ?? 2)]) {
+        part.update(env, cam);
+        for (let i = 0; i < at.count; i++) {
+          const x = at.getX(i), z = at.getY(i), reach = at.getW(i);
+          expect(Math.max(Math.abs(x - cam.x), Math.abs(z - cam.z))).toBeLessThanOrEqual(12.01);
+          expect(reach).toBeLessThanOrEqual(Math.max(0, world.depthAt(x, z)) + 1e-4);
+          if (reach > 0) lit++;
+          else dry++;
+        }
+      }
+      expect(lit, id).toBeGreaterThan(5);
+      if (id === "stream") expect(dry, "none in the banks").toBeGreaterThan(5);
+    }
+    expect(shafts("lake").tint.toArray().map((v) => +v.toFixed(2))).toEqual([0.85, 0.95, 0.8]);
+    const amber = shafts("tarn").tint;
+    expect(amber.r).toBeGreaterThan(amber.g * 1.4);
+    expect(amber.g).toBeGreaterThan(amber.b * 1.4);
+  });
 });
 
 describe("stylised style", () => {
@@ -749,12 +780,13 @@ function withFakeCanvas<T>(f: () => T): T {
  * player's start spot, culled for the camera there. The sky, land and trees are hidden under water and
  * particles are points, so they add no triangles.
  */
-function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg: boolean, seed: number, visibilityM?: number, style: GfxSettings["style"] = "realistic", airY?: number): { total: number; parts: Map<string, number> } {
+function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg: boolean, seed: number, visibilityM?: number, style: GfxSettings["style"] = "realistic", airY?: number, atSights = false): { total: number; parts: Map<string, number> } {
   const settings = { ...presetSettings("natural", "permadeath", defaultParams), map, chill: true, big: true, growthMul: 1, startEgg, ...(startEgg ? {} : { startCm: 22 }) };
   const sim = new Simulation({ seed, settings });
   const pl = sim.addPlayer(startLengthCm(settings, sim.p));
   sim.arcade = true;
   if (!(startEgg && placeInWeedBed(sim.world, pl))) placePlayerNearPrey(sim, 7, pl); // main.ts placeStart
+  if (atSights) Object.assign(pl.pos, sights(sim.world));
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.05, 120);
   setOutlinesVisible(camera, style === "stylised");
@@ -775,6 +807,7 @@ function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg
   const terrain = buildTerrain(ctx);
   const plants = buildPlants(ctx);
   const extras = buildExtras(ctx);
+  const scenery = buildScenery(ctx);
   const above = airY === undefined ? null : withFakeCanvas(() => buildAbove(ctx));
   const rig = new CameraRig(camera);
   for (let i = 0; i < 30; i++) rig.update(pl, { yaw: 0, pitch: 0 }, sim.world, 1 / 30);
@@ -787,9 +820,23 @@ function startTriangles(map: MapShape, quality: GfxSettings["quality"], startEgg
   fish.update(pl, rig.hidesPlayer, view);
   terrain.update(view);
   plants.update(view);
+  scenery.update(view);
   extras.update(sim.time);
   const parts = new Map<string, number>();
   return { total: trianglesOf(scene, camera, parts), parts };
+}
+
+/** Where most of what stands and lies in a water is in view: the farmhouse, a groyne, a stretch of boulders. */
+function sights(w: World): { x: number; y: number; z: number } {
+  const things = [...w.solids, ...w.junk];
+  let best = { x: 0, z: 0 }, most = -1;
+  for (const t of things) {
+    const n = things.filter((o) => Math.hypot(o.x - t.x, o.z - t.z) < 9).length;
+    if (n > most) [most, best] = [n, t];
+  }
+  const p = { x: best.x, y: -0.5, z: best.z };
+  w.confine(p, 0.4);
+  return p;
 }
 
 describe("triangle budget at the start position (no GPU)", () => {
@@ -810,6 +857,15 @@ describe("triangle budget at the start position (no GPU)", () => {
       }, 60000);
     }
   }
+  it.each(WATER_IDS.filter((id) => id !== "lake" && id !== "river"))("%s: inside the budget at the start and at its sights, in its clearest water", (id) => {
+    const clear = waterParams(defaultParams, id).environment.visibilityClearM;
+    for (const quality of ["high", "low"] as const)
+      for (const [egg, there] of [[true, false], [false, false], [false, true]] as const) {
+        const { total, parts } = startTriangles(id, quality, egg, 1, clear, "realistic", undefined, there);
+        if (total > BUDGET[quality]) console.log(id, quality, egg, there, total, [...parts].sort((a, b) => b[1] - a[1]).slice(0, 6));
+        expect(total, `${quality} ${there ? "sights" : egg ? "larva" : "22 cm"}`).toBeLessThanOrEqual(BUDGET[quality]);
+      }
+  }, 60000);
   it("stylised outlines stay inside the budget too (clearest water)", () => {
     for (const map of ["lake", "river"] as MapShape[]) {
       for (const quality of ["high", "low"] as const) {

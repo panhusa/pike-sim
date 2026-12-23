@@ -8,7 +8,7 @@
 <style>
   :root { color-scheme: dark; --fg:#d9efe8; --dim:#8fb3aa; --bar:#1b3a36; --acc:#7fd6b0; --warn:#e0a458; }
   html, body { margin:0; height:100%; background:#081618; color:var(--fg); font:14px/1.4 system-ui, sans-serif; overflow:hidden; }
-  canvas { touch-action:none; position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #c { touch-action:none; position:fixed; inset:0; width:100%; height:100%; display:block; }
   #hud { position:fixed; left:16px; bottom:16px; width:min(320px, calc(100vw - 32px)); pointer-events:none; text-shadow:0 1px 3px #000; }
   #hud .row { display:flex; justify-content:space-between; margin:2px 0; color:var(--dim); }
   #hud .row.minor { display:none; }
@@ -189,7 +189,7 @@
     <tr><td>Rest</td><td>rest (still, in cover)</td></tr>
     <tr><td>Cam</td><td>next camera</td></tr>
   </table>
-  <p>Map: <span style="color:#8cffa0">&#9679;</span> food · <span style="color:#ccc">&#9679;</span> too big · <span style="color:#ffb347">&#9679;</span> smaller pike · <span style="color:#ff5b4f">&#9679;</span> bigger pike · <span style="color:#6cb8ff">&#9679;</span> players · &#9633; boat</p>
+  <p>Map: <span style="color:#8cffa0">&#9679;</span> food · <span style="color:#ccc">&#9679;</span> too big · <span style="color:#ffb347">&#9679;</span> smaller pike · <span style="color:#ff5b4f">&#9679;</span> bigger pike · <span style="color:#6cb8ff">&#9679;</span> players · &#9633; angler</p>
   <p class="dim">tap or press H to close</p>
 </div>
 <div id="overlay"></div>

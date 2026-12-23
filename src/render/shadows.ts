@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { Vec3 } from "../sim/math";
+import { WATERS } from "../sim/waters";
 import type { World } from "../sim/world";
 import type { RenderCtx } from "./ctx";
 import type { GfxSettings } from "./gfxSettings";
@@ -88,8 +89,9 @@ export function plantShadows(world: World): ShadowSpot[] {
   return out;
 }
 
-/** The angler's boat on the surface above the bed: a big, very soft shadow, visible only in the shallows. */
+/** The angler's boat on the surface above the bed: a big, very soft shadow, visible only in the shallows. None where they stand on the bank. */
 export function boatShadow(world: World, x: number, z: number, yaw: number, light: number): ShadowSpot | null {
+  if (WATERS[world.shape].bank) return null;
   const bed = world.bottomY(x, z);
   const strength = shadowStrength(-bed, light, BOAT_SHADOW_REACH_M);
   if (strength < 0.01) return null;

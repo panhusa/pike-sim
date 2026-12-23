@@ -134,7 +134,7 @@ describe("host and guest", () => {
     expect(g.sim.events.filter((e) => e.type === "strike").map((e) => ("pikeId" in e ? e.pikeId : -1))).toEqual([id]);
   });
 
-  it("a leaving guest's pike disappears; a full lake turns new guests away", async () => {
+  it("a leaving guest's pike disappears; a full water turns new guests away", async () => {
     const lb = loopback();
     const sim = hostSim();
     new NetHost(sim, lb.host, "ABCDE");
@@ -146,11 +146,28 @@ describe("host and guest", () => {
     await expect(joined(lb)).rejects.toThrow(/full/);
   });
 
-  it("protocol 4 (what crayfish and crabs are doing; 3: European species: eel, wels, crayfish and more; 2: larva update, bream/tench, tyrant/heron/otter events and extras)", () => {
-    expect(PROTOCOL_VERSION).toBe(4);
+  it("protocol 5 (seven more waters; 4: what crayfish and crabs are doing; 3: European species: eel, wels, crayfish and more; 2: larva update, bream/tench, tyrant/heron/otter events and extras)", () => {
+    expect(PROTOCOL_VERSION).toBe(5);
   });
 
-  it("a guest on another version is told to refresh, not that the lake is full", async () => {
+  it("a guest swims in the water the host opened: same banks, same bed, same walls", async () => {
+    for (const map of ["canal", "valley"] as const) {
+      const lb = loopback();
+      const sim = new Simulation({ seed: 33, settings: { ...presetSettings("gentle", "permadeath", defaultParams), map, big: true } });
+      sim.addPlayer(22);
+      const host = new NetHost(sim, lb.host, "ABCDE");
+      const g = await joined(lb);
+      host.tick(1);
+      expect(g.sim.world.shape).toBe(map);
+      expect(g.sim.world.solids).toEqual(sim.world.solids);
+      for (const [x, z] of [[0, 0], [31, -4], [-52, 9]] as const) {
+        expect(g.sim.world.depthAt(x, z)).toBe(sim.world.depthAt(x, z));
+        expect(g.sim.world.edgeDist(x, z)).toBe(sim.world.edgeDist(x, z));
+      }
+    }
+  });
+
+  it("a guest on another version is told to refresh, not that the water is full", async () => {
     const lb = loopback();
     new NetHost(hostSim(), lb.host, "ABCDE");
     await expect(awaitWelcome(lb.connect(), "Old", PROTOCOL_VERSION - 1)).rejects.toThrow(/another version.*[Rr]efresh/);

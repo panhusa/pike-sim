@@ -1,5 +1,5 @@
 import type { Params } from "./params";
-import type { MapShape } from "./world";
+import type { WaterId } from "./waters";
 
 export type DeathMode = "permadeath" | "lineage" | "rewind";
 export type DangerPreset = "gentle" | "natural" | "harsh";
@@ -10,8 +10,8 @@ export interface SimSettings {
   rivalSizeScale: number;
   aggression: number;
   recruitmentScale: number;
-  /** which water: the round lake (default, and every save from before rivers) or the river */
-  map?: MapShape;
+  /** which water (waters.ts): the round lake is the default, and every save from before there was a choice */
+  map?: WaterId;
   /** game only: nothing can kill a human player (no bites, no starving, the angler always lets you go) */
   chill?: boolean;
   /** game only: the bigger, denser game-size water (lake x1.8 across, river x2.4 longer, 2x plant beds). Old saves and tests: off */

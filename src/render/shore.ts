@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { World } from "../sim/world";
 import type { RenderCtx } from "./ctx";
 import { AIR_HAZE } from "./shaders/absorption.glsl";
+import { STYLES, type WaterStyle } from "./waterStyle";
 
 /**
  * What grows on land, seen in a leap: trees, bushes and sedge painted once into a texture and
@@ -214,25 +215,34 @@ export interface ShoreItem {
   tint: number;
 }
 
-/** Bands from the water outwards: how many (on the small water), how far from the edge (m), how tall, what. */
-const BANDS: { n: number; from: number; to: number; fade: number; height: [number, number]; kinds: ShoreKind[] }[] = [
-  { n: 900, from: 0.7, to: 4, fade: 2.5, height: [0.6, 1.3], kinds: ["sedge", "sedge", "meadow"] },
-  { n: 700, from: 2.5, to: 22, fade: 9, height: [0.5, 1], kinds: ["meadow", "meadow", "sedge"] },
-  { n: 230, from: 1.8, to: 14, fade: 5, height: [1.3, 3.4], kinds: ["bush", "thorn", "bush"] },
-  { n: 150, from: 2.5, to: 22, fade: 8, height: [6, 12], kinds: ["alder", "willow", "birch"] },
-  { n: 330, from: 7, to: 75, fade: 26, height: [9, 19], kinds: ["spruce", "pine", "fir", "birch", "spruce"] },
+/** Bands from the water outwards: how many (on the small water), how far from the edge (m), how tall, what. A water's style thins, thickens and changes them. */
+type Band = { n: number; from: number; to: number; fade: number; height: [number, number]; kinds: ShoreKind[] };
+const bandsOf = ({ shore: s }: WaterStyle): Band[] => [
+  { n: 900 * s.sedge, from: 0.7, to: 4, fade: 2.5, height: [0.6, 1.3], kinds: ["sedge", "sedge", "meadow"] },
+  { n: 700 * s.meadow, from: 2.5, to: 22, fade: 9, height: [0.5, 1], kinds: ["meadow", "meadow", "sedge"] },
+  { n: 230 * s.bushes, from: 1.8, to: 14, fade: 5, height: [1.3, 3.4], kinds: ["bush", "thorn", "bush"] },
+  { n: 150 * s.near[0], from: 2.5, to: 22, fade: 8, height: [6, 12], kinds: s.near[1] },
+  { n: 330 * s.far[0], from: 7, to: 75, fade: 26, height: [9, 19], kinds: s.far[1] },
 ];
 
 /** Where it all grows: thick near the shore, thinning outwards, never in the water. */
 export function placeShore(w: World, r: Rng): ShoreItem[] {
-  const half = w.size / 2;
-  const more = Math.max(1, w.size / (w.shape === "river" ? 144 : 90)); // more shore on the game-size water
+  const half = w.size / 2, line = w.basin?.line;
+  const more = Math.max(1, w.size / (w.channel ? 144 : 90)); // more shore on the game-size water
   const items: ShoreItem[] = [];
-  for (const b of BANDS) {
+  for (const b of bandsOf(STYLES[w.shape])) {
     const want = items.length + Math.round(b.n * more);
     for (let tries = 0; items.length < want && tries < b.n * more * 400; tries++) {
-      const a = r() * TAU, d = w.shape === "river" ? Math.sqrt(r()) * (half + b.to) : half + b.to * r();
-      const x = Math.cos(a) * d, z = Math.sin(a) * d;
+      let x: number, z: number;
+      if (line) {
+        x = (r() * 2 - 1) * (half + b.to * 0.5);
+        const k = Math.min(line.half, Math.max(-line.half, x)), out = line.wide(k) + b.from + (b.to - b.from) * r();
+        ({ x, z } = line.at(x, r() < 0.5 ? out : -out));
+      } else {
+        const a = r() * TAU, d = w.round ? half + b.to * r() : Math.sqrt(r()) * (half + b.to);
+        x = Math.cos(a) * d;
+        z = Math.sin(a) * d;
+      }
       const e = -w.edgeDist(x, z);
       if (e < b.from || e > b.to || r() > Math.exp(-(e - b.from) / b.fade)) continue;
       const height = b.height[0] + (b.height[1] - b.height[0]) * r();

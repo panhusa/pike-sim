@@ -8,11 +8,12 @@ import { buildFish } from "../src/render/fish";
 import { drawnBedY } from "../src/render/bedGrid";
 import { buildTerrain } from "../src/render/terrain";
 import { STAND } from "../src/sim/crawlerLife";
+import type { WaterId } from "../src/sim/waters";
 import { seededRng, type RenderCtx } from "../src/render/ctx";
 import { createWaterUniforms } from "../src/render/water";
 
 /** A player and one roach beside it, drawn without a GPU. */
-function stage(map: "lake" | "river" = "lake") {
+function stage(map: WaterId = "lake") {
   const sim = new Simulation({ seed: 3, settings: { ...presetSettings("natural", "permadeath", defaultParams), map, big: true, chill: true, rivalCount: 2 } });
   const pl = sim.addPlayer(40);
   sim.arcade = true;
@@ -73,8 +74,9 @@ describe("fish as drawn", () => {
     }
     expect(spot.c).toBeGreaterThan(0.3);
     s.roach.pos = { x: spot.x, y: -0.4, z: spot.z };
-    s.run(1.5, (f) => (f.vel = { x: 0, y: 0, z: 0 }));
-    const c = w.currentAt(spot.x, -0.4, spot.z), n = s.nose();
+    const c = w.currentAt(spot.x, -0.4, spot.z);
+    s.run(1.5, (f) => (f.vel = { x: -c.x, y: 0, z: -c.z })); // what it swims through the water (stepPrey)
+    const n = s.nose();
     expect((n.x * c.x + n.z * c.z) / spot.c).toBeLessThan(-0.95);
     expect(s.attr(s.mesh, "aMotion")[1]!).toBeGreaterThan(0.3);
   });
@@ -98,7 +100,7 @@ describe("fish as drawn", () => {
     for (const m of [pike, s.mesh]) expect(m.customDepthMaterial!.customProgramCacheKey()).toContain("swim");
   });
   it("the bed's height as drawn is known exactly, and nothing small vanishes into it where it lies above the simulated one", () => {
-    const s = stage("river"), w = s.sim.world;
+    const s = stage("valley"), w = s.sim.world; // the old river bed has steep sides
     buildTerrain(s.ctx);
     const bed = s.scene.getObjectByName("lakebed") as THREE.Mesh;
     bed.updateMatrixWorld();

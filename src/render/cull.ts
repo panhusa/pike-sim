@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { BedGrid } from "./bedGrid";
 
 /**
  * Distance culling against the water's own absorption. Every lit material fades to the water colour as
@@ -254,6 +255,23 @@ export class GridCull {
     this.index.clearUpdateRanges();
     this.index.addUpdateRange(0, n);
     this.index.needsUpdate = true;
+  }
+}
+
+/** Cuts a channel's bed, whose index runs column after column (bedGeometry), down to the stretch around the camera. */
+export class ColumnCull {
+  private last: CullView | null = null;
+  constructor(
+    private readonly geo: THREE.BufferGeometry,
+    private readonly grid: BedGrid,
+  ) {}
+  update(v: CullView): void {
+    if (!needsRepack(this.last, v)) return;
+    this.last = { ...v };
+    const { nx, nz, half } = this.grid, per = nz * 6, dx = (2 * half) / nx, r = v.radius + CULL_STEP;
+    const from = Math.min(nx, Math.max(0, Math.floor((v.x - r + half) / dx))), to = Math.min(nx, Math.max(0, Math.ceil((v.x + r + half) / dx)));
+    if (v.radius === Infinity) this.geo.setDrawRange(0, nx * per);
+    else this.geo.setDrawRange(from * per, (to - from) * per);
   }
 }
 

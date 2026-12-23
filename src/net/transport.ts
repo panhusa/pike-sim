@@ -97,9 +97,9 @@ export async function joinRoom(code: string): Promise<GuestTransport> {
     new Promise<void>((resolve, reject) => {
       conn.once("open", () => resolve());
       conn.once("error", (e) => reject(e));
-      peer.once("error", (e) => reject(e.type === "peer-unavailable" ? new Error("No lake with that code") : e));
+      peer.once("error", (e) => reject(e.type === "peer-unavailable" ? new Error("Nobody is hosting under that code") : e));
     }),
-    "Joining the lake",
+    "Joining",
   );
   let msg: (d: unknown) => void = () => undefined;
   let closed: () => void = () => undefined;

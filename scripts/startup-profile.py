@@ -69,20 +69,22 @@ def run(pw, map_, quality, vp, start="egg"):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.add_init_script(gfx_init(quality) + INIT)
     page.goto(URL)
-    page.wait_for_selector(".form button", timeout=60000)
-    page.select_option(".form label:has-text('Water') select", map_)
-    page.select_option(".form label:has-text('Start as') select", start)
+    page.wait_for_selector(".start.lit", timeout=60000)
+    page.locator(".change").click()
+    page.locator(f".sheet:visible .waters input[value='{map_}']").check()
+    page.select_option(".sheet:visible label:has-text('Start as') select", start)
+    page.keyboard.press("Escape")
     page.get_by_role("button", name="Start a new life").click(no_wait_after=True)
     page.wait_for_function("performance.getEntriesByName('pike:enter').length > 0", polling=500, timeout=180000)
     page.wait_for_timeout(int(PLAY_S * 1000) + 600)
     d = page.evaluate(COLLECT)
-    # the start screen with all six slots filled (parsing every save)
+    # the start screen with every slot of every water filled
     save = page.evaluate("localStorage.getItem('pike.save.v2.' + %r + '.1')" % map_)
     menu_ms = None
     if save:
-        page.evaluate("(t) => { for (const m of ['lake','river']) for (const n of [1,2,3]) localStorage.setItem(`pike.save.v2.${m}.${n}`, t); }", save)
+        page.evaluate("(t) => { for (const m of ['lake','pit','tarn','valley','oxbow','river','stream','bigriver','canal']) for (const n of [1,2,3]) localStorage.setItem(`pike.save.v2.${m}.${n}`, t); }", save)
         page.reload()
-        page.wait_for_selector(".form button", timeout=60000)
+        page.wait_for_selector(".start button", timeout=60000)
         page.wait_for_timeout(300)
         menu_ms = page.evaluate("(() => { const e = performance.getEntriesByName('pike:menu'); return e.length ? e[e.length - 1].duration : null; })()")
     browser.close()
@@ -105,7 +107,7 @@ def report(label, d, menu_ms, errors):
     row = {
         "run": label, "sim": ph("pike:sim"), "scene": ph("pike:scene"), "prewarm": ph("pike:prewarm"), "save": ph("pike:save"), "render1": ph("pike:firstRender"),
         "to_play": f"{enter - click:.0f}", "gap": f"{gap:.0f}" if gap else "-", "max3": stat(f3)[0], "avg3": stat(f3)[1], ">100ms_3s": sum(1 for x in f3 if x > 100),
-        "max10": stat(f10)[0], "avg10": stat(f10)[1], "steady": stat(tail)[1], "menu6": f"{menu_ms:.0f}" if menu_ms is not None else "-",
+        "max10": stat(f10)[0], "avg10": stat(f10)[1], "steady": stat(tail)[1], "menu27": f"{menu_ms:.0f}" if menu_ms is not None else "-",
         "progs": f"{d['progEnter']}->{d['progNow']}", "q_end": d["quality"] or "?",
         "tris": f"{d['tris'] / 1e6:.2f}M" if d["tris"] is not None else "-", "calls": d["calls"] if d["calls"] is not None else "-", "errors": len(errors),
     }
@@ -133,7 +135,7 @@ def main():
     print("\nsim/scene/prewarm/save = phase ms; render1 = JS time of the first play frame's render (shader compiles land here); gap = frozen screen from last menu frame to first play frame;")
     print("max3/avg3 = frame ms in the first 3 s of play; max10/avg10 over the first %g s; steady = avg frame from 5 s on;" % PLAY_S)
     print("to_play = click to first play frame; progs = shader programs when play starts -> after the run (new ones mean compiles during play)")
-    print("menu6 = start screen build with six filled slots; q_end = quality after the run")
+    print("menu27 = start screen build with every slot filled; q_end = quality after the run")
     print("tris/calls = renderer.info.render triangles and draw calls of the last frame (all passes) at the end of the run, in q_end quality\n")
     print("  ".join(c.ljust(width[c]) for c in cols))
     for r in rows:

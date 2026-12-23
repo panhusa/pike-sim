@@ -13,7 +13,9 @@ import type { PreyState } from "../sim/prey";
 import type { SimSettings } from "../sim/settings";
 import { presetSettings } from "../sim/settings";
 import { defaultParams } from "../sim/params";
-import { Simulation } from "../sim/simulation";
+import { shelteredDrift, Simulation } from "../sim/simulation";
+import { NURSERY_END_CM } from "../sim/nursery";
+import { waterOf } from "../sim/waters";
 import { INPUT_HZ, parseHostMsg, unpackExtras, unpackPrey, type PikeSnap, type PlayerInfo, type WelcomeMsg, type FullMsg } from "./protocol";
 import type { GuestTransport } from "./transport";
 
@@ -33,7 +35,7 @@ function settingsFrom(raw: unknown): SimSettings {
   if (!raw || typeof raw !== "object") return base;
   const r = raw as Record<string, unknown>;
   const n = (k: keyof SimSettings) => (typeof r[k] === "number" && Number.isFinite(r[k]) ? (r[k] as number) : (base[k] as number));
-  return { ...base, rivalCount: Math.min(20, n("rivalCount")), rivalSizeScale: n("rivalSizeScale"), aggression: n("aggression"), recruitmentScale: n("recruitmentScale"), map: r.map === "river" ? "river" : "lake", chill: r.chill === true, big: r.big === true, growthMul: typeof r.growthMul === "number" && r.growthMul > 0 && r.growthMul <= 20 ? r.growthMul : 1, startEgg: r.startEgg === true, ...(typeof r.startCm === "number" && r.startCm >= 1 && r.startCm <= 150 ? { startCm: r.startCm } : {}) };
+  return { ...base, rivalCount: Math.min(20, n("rivalCount")), rivalSizeScale: n("rivalSizeScale"), aggression: n("aggression"), recruitmentScale: n("recruitmentScale"), map: waterOf(r.map), chill: r.chill === true, big: r.big === true, growthMul: typeof r.growthMul === "number" && r.growthMul > 0 && r.growthMul <= 20 ? r.growthMul : 1, startEgg: r.startEgg === true, ...(typeof r.startCm === "number" && r.startCm >= 1 && r.startCm <= 150 ? { startCm: r.startCm } : {}) };
 }
 
 export class NetGuest {
@@ -172,13 +174,23 @@ export class NetGuest {
     const sim = this.sim;
     const now = performance.now();
     const me = sim.player();
+    /** the current at a spot, and the share of it that carries a fish there (Simulation.drift) */
+    const adrift = (p: { x: number; y: number; z: number }, share: number): { x: number; z: number } => {
+      const c = sim.world.flows && share > 0 ? sim.world.currentAt(p.x, p.y, p.z) : { x: 0, z: 0 };
+      return { x: c.x * share, z: c.z * share };
+    };
     if (input.burst) this.burstSeq++;
     this.lastInput = { ...input, burst: input.burst || this.lastInput.burst };
 
     if (me && me.alive && this.gotSnap) {
       // leaps are predicted locally too (the host eats the mayflies), so the arc is smooth
       const flying = sim.airborne.has(me.id);
-      if (!flying) stepPike(me, input, sim.env.tempC, dt, sim.paramsFor(me), 1);
+      if (!flying) {
+        stepPike(me, input, sim.env.tempC, dt, sim.paramsFor(me), 1);
+        const c = adrift(me.pos, sim.isHuman(me) && me.lengthCm < NURSERY_END_CM ? shelteredDrift(me.lengthCm) : 1);
+        me.pos.x += c.x * dt;
+        me.pos.z += c.z * dt;
+      }
       const inAir = leapStep(sim, me, dt, false);
       if (inAir) sim.world.confineXZ(me.pos);
       else sim.world.confine(me.pos, 0.1);
@@ -186,11 +198,11 @@ export class NetGuest {
       if (t && !inAir && !flying) {
         // the host's position is ~half a round trip old; lead it by the current velocity before blending
         const age = (now - t.at) / 1000;
-        const f = forward(me.yaw, me.pitch);
+        const f = forward(me.yaw, me.pitch), c = adrift(me.pos, me.lengthCm < NURSERY_END_CM ? shelteredDrift(me.lengthCm) : 1);
         const k = 1 - Math.exp(-OWN_BLEND * dt);
-        me.pos.x += (t.x + f.x * me.speed * age - me.pos.x) * k;
+        me.pos.x += (t.x + (f.x * me.speed + c.x) * age - me.pos.x) * k;
         me.pos.y += (t.y + f.y * me.speed * age - me.pos.y) * k;
-        me.pos.z += (t.z + f.z * me.speed * age - me.pos.z) * k;
+        me.pos.z += (t.z + (f.z * me.speed + c.z) * age - me.pos.z) * k;
       }
     }
     const kr = 1 - Math.exp(-REMOTE_BLEND * dt);
@@ -199,18 +211,18 @@ export class NetGuest {
       const t = this.targets.get(pk.id);
       if (!t) continue;
       const age = (now - t.at) / 1000;
-      const f = forward(pk.yaw, pk.pitch);
-      pk.pos.x += (t.x + f.x * pk.speed * age - pk.pos.x) * kr;
+      const f = forward(pk.yaw, pk.pitch), c = adrift(pk.pos, 1);
+      pk.pos.x += (t.x + (f.x * pk.speed + c.x) * age - pk.pos.x) * kr;
       pk.pos.y += (t.y + f.y * pk.speed * age - pk.pos.y) * kr;
-      pk.pos.z += (t.z + f.z * pk.speed * age - pk.pos.z) * kr;
+      pk.pos.z += (t.z + (f.z * pk.speed + c.z) * age - pk.pos.z) * kr;
     }
     for (const f of sim.prey) {
       const t = this.preyTargets.get(f.id);
       if (!t) continue;
-      const age = (now - t.at) / 1000;
-      f.pos.x += (t.x + f.vel.x * age - f.pos.x) * kr;
+      const age = (now - t.at) / 1000, c = adrift(f.pos, f.crawl ? 0 : f.lengthCm < 6 ? shelteredDrift(f.lengthCm) : 1);
+      f.pos.x += (t.x + (f.vel.x + c.x) * age - f.pos.x) * kr;
       f.pos.y += (t.y + f.vel.y * age - f.pos.y) * kr;
-      f.pos.z += (t.z + f.vel.z * age - f.pos.z) * kr;
+      f.pos.z += (t.z + (f.vel.z + c.z) * age - f.pos.z) * kr;
     }
 
     this.inputAcc += dt;
@@ -239,9 +251,9 @@ export class NetGuest {
 }
 
 function fullText(reason: FullMsg["reason"]): string {
-  if (reason === "version") return "That lake runs another version of the game. Refresh the page (host and guests) to update.";
-  if (reason === "players") return "That lake is full";
-  return "That lake is full, or the host runs an older version (ask them to refresh the page)";
+  if (reason === "version") return "The host runs another version of the game. Refresh the page (host and guests) to update.";
+  if (reason === "players") return "That water is full";
+  return "That water is full, or the host runs an older version (ask them to refresh the page)";
 }
 
 /** Wait for the host's welcome on a fresh guest connection. */

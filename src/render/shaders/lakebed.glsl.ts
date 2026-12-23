@@ -78,7 +78,7 @@ export const lakebedNormal = /* glsl */ `
 export const rockVertexPars = /* glsl */ `
 varying vec3 vBedWorld;
 varying vec3 vRockN;
-#ifdef ROCK_BARK
+#if defined(ROCK_BARK) || defined(ROCK_BLOCKS)
 varying vec2 vBarkUv;
 #endif`;
 export const rockVertex = /* glsl */ `
@@ -92,7 +92,7 @@ export const rockVertex = /* glsl */ `
   #endif
   vBedWorld = (modelMatrix * rockWp).xyz;
   vRockN = normalize(mat3(modelMatrix) * rockN);
-  #ifdef ROCK_BARK
+  #if defined(ROCK_BARK) || defined(ROCK_BLOCKS)
   vBarkUv = uv;
   #endif
 }`;
@@ -101,7 +101,7 @@ export const rockVertex = /* glsl */ `
 export const rockFragmentPars = /* glsl */ `${groundPars}
 varying vec3 vBedWorld;
 varying vec3 vRockN;
-#ifdef ROCK_BARK
+#if defined(ROCK_BARK) || defined(ROCK_BLOCKS)
 varying vec2 vBarkUv;
 #endif
 vec3 gRockTilt; // what to add to the world normal`;
@@ -111,6 +111,8 @@ export const rockColor = /* glsl */ `
   float h, open;
   vec3 col;
   #ifdef ROCK_BARK
+  // a branch right before the eye thins away
+  if (vBarkUv.x > 40.0 && length(w - cameraPosition) < 0.75 * (0.45 + 0.55 * fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584)))))) discard;
   vec2 ux = dFdx(vBarkUv), uy = dFdy(vBarkUv);
   Ground b = groundAt(vBarkUv, ux, uy, 5.0, 1.0, 0.0);
   col = b.col; h = b.h; open = b.open;
@@ -126,12 +128,34 @@ export const rockColor = /* glsl */ `
   h = gx.h * k.x + gy.h * k.y + gz.h * k.z;
   open = gx.open * k.x + gy.open * k.y + gz.open * k.z;
   gRockTilt = -(k.x * vec3(0.0, gx.slope.y, gx.slope.x) + k.y * vec3(gy.slope.x, 0.0, gy.slope.y) + k.z * vec3(gz.slope.xy, 0.0));
+  // the same stone far larger, for blotches as big as a boulder: the tiles never show
+  vec2 bp = k.x > k.z ? w.zy : w.xy;
+  Ground blotch = groundAt(bp + w.xz * 0.35, dFdx(bp), dFdy(bp), 4.0, 3.3, 0.8);
+  col *= 0.45 + 1.1 * blotch.h;
+  float film = smoothstep(0.42, 0.75, blotch.h) * (1.0 - smoothstep(2.0, 6.5, -w.y));
+  #endif
+  #ifdef ROCK_BLOCKS
+  // courses of stones, each stone of its own width and shade, with dark joints between them
+  vec2 bu = vBarkUv, bdx = dFdx(bu), bdy = dFdy(bu);
+  vec2 q = vec2(bu.x / 0.46, bu.y / 0.25 + 0.1 * sin(bu.x * 1.7));
+  float course = floor(q.y), odd = fract(sin(course * 91.7) * 4375.5);
+  q.x = q.x * (0.8 + 0.45 * odd) + odd * 7.0;
+  float own = fract(sin(dot(vec2(floor(q.x), course), vec2(12.99, 78.23))) * 43758.5);
+  vec2 f = fract(q) - 0.5, rim = (0.5 - abs(f)) * vec2(0.46, 0.25); // m to the joint
+  float soft = max(0.028, 1.5 * max(length(bdx), length(bdy)));
+  col *= mix(0.32, 1.0, smoothstep(0.0, soft, min(rim.x, rim.y) - 0.01 * h)) * (0.68 + 0.6 * own);
+  float turn = bdx.x * bdy.y - bdx.y * bdy.x;
+  vec3 alongU = (wx * bdy.y - wy * bdx.y) * sign(turn), alongV = (wy * bdx.x - wx * bdy.x) * sign(turn);
+  gRockTilt += normalize(alongU + 1e-9) * sign(f.x) * 0.55 * (1.0 - smoothstep(0.0, 0.05, rim.x)) + normalize(alongV + 1e-9) * sign(f.y) * 0.55 * (1.0 - smoothstep(0.0, 0.05, rim.y));
   #endif
   col *= diffuseColor.rgb * mix(0.4, 1.0, open);
   float up = n.y + (h - 0.5) * 0.9;
   Ground moss = groundAt(w.xz, wx.xz, wy.xz, 3.0, 1.1, 0.6);
   float mossy = smoothstep(0.2, 0.75, up) * (1.0 - smoothstep(4.0, 8.0, -w.y));
   float dusty = smoothstep(0.45, 0.95, up) * smoothstep(2.5, 6.0, -w.y);
+  #ifndef ROCK_BARK
+  mossy = max(mossy, 0.55 * film);
+  #endif
   col = mix(col, moss.col * 1.1 * mix(0.4, 1.0, moss.open), mossy * 0.9);
   col = mix(col, vec3(0.17, 0.142, 0.095) * (0.7 + 0.6 * h), dusty * 0.8);
   gRockTilt = mix(gRockTilt, -vec3(moss.slope.x, 0.0, moss.slope.y), mossy * 0.8) * (1.0 - 0.6 * dusty);

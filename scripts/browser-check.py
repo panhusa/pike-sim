@@ -36,6 +36,16 @@ def start_new_life(page):
     page.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
 
 
+CHARTS_DRAWN = """() => { const all = [...document.querySelectorAll('.sheet:not([hidden]) .waters canvas')];
+  return all.length > 0 && all.every((c) => c.getContext('2d').getImageData(c.width / 2, 2, 1, 1).data[3] > 0); }"""
+
+
+def pick_water(page, name):
+    """Open the New life sheet and choose a water there."""
+    page.locator(".change").click()
+    page.locator(".sheet:visible").get_by_role("radio", name=name).check()
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(args=ARGS, channel="chromium" if GPU else None)
     ctx = browser.new_context(viewport={"width": 800, "height": 450})  # High (bloom, MSAA) is too slow in SwiftShader at 720p
@@ -60,6 +70,19 @@ with sync_playwright() as pw:
     check("0b the Friends sheet opens", page.get_by_role("button", name="Host").is_visible())
     page.keyboard.press("Escape")
     check("0c Escape closes it", page.locator(".sheet:visible").count() == 0)
+    # the water picker: a drawn chart for each, and the choice is what "Start a new life" says it will do
+    pick_water(page, "Forest tarn")
+    page.wait_for_function(CHARTS_DRAWN)
+    shot(page, SHOTS + "pike-waters.png")
+    check("0d nine waters to choose from, each with its chart", page.locator(".sheet:visible .waters input").count() == 9)
+    check("0e the chosen water is described", "brown as tea" in page.inner_text(".sheet:visible .water-about"), page.inner_text(".sheet:visible .water-about"))
+    page.keyboard.press("Escape")
+    check("0f and named on the start screen", "Forest tarn" in page.inner_text(".change"), page.inner_text(".change"))
+    page.get_by_role("button", name="Saved lives").click()
+    check("0g no empty slots among the saved lives", page.locator(".sheet:visible .save").count() == 0 and "Nothing saved" in page.inner_text(".sheet:visible"))
+    page.keyboard.press("Escape")
+    pick_water(page, "Reed lake")
+    page.keyboard.press("Escape")
     start_new_life(page)
     page.wait_for_timeout(2000)
     shot(page, SHOTS + "pike-playing.png")
@@ -91,8 +114,8 @@ with sync_playwright() as pw:
     page.reload()
     page.wait_for_selector("#overlay button", timeout=60000)
     txt = page.inner_text("#overlay")
-    # the line under Continue reads "Lake 1: <species>, <length> cm, <age> days old, <mode>"
-    check("3a continue offered for the saved slot", page.get_by_role("button", name="Continue").count() > 0 and "Lake 1: " in txt, txt[:120].replace("\n", " "))
+    # the line under Continue reads "Reed lake 1: <species>, <length> cm, <age> days old, <mode>"
+    check("3a continue offered for the saved slot", page.get_by_role("button", name="Continue").count() > 0 and "Reed lake 1: " in txt, txt[:120].replace("\n", " "))
     shot(page, SHOTS + "pike-continue.png")
     page.get_by_role("button", name="Continue").click()
     page.wait_for_function("window.__pike && window.__pike.sim", timeout=120000)
@@ -295,6 +318,25 @@ with sync_playwright() as pw:
     check("5 death screen shows Start a new life", "Start a new life" in ov, ov[:100].replace("\n", " "))
     shot(page, SHOTS + "pike-death.png")
 
+    # 5b. another water: chosen in the picker, played, saved and listed under its own name
+    errors.clear()
+    page.evaluate("__pike.view && __pike.view.setGfx({...__pike.view.gfx, quality: 'low'})")
+    page.reload()
+    page.wait_for_selector("#overlay button", timeout=60000)
+    pick_water(page, "Old canal")
+    page.keyboard.press("Escape")
+    start_new_life(page)
+    page.wait_for_timeout(2000)
+    shape = page.evaluate("__pike.sim.world.shape")
+    shot(page, SHOTS + "pike-canal.png")
+    check("5b the chosen water is the one you swim in", shape == "canal", shape)
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Save and return to menu").click()
+    page.get_by_role("button", name="Saved lives").click()
+    saves = page.inner_text(".sheet:visible")
+    check("5c its life is saved under its name", "Old canal 1: " in saves, saves[:160].replace("\n", " "))
+    check("5d no console errors in another water", not errors, "; ".join(errors[:3]))
+
     # 6. mobile. Close the desktop page first: two software-GL renderers share the CI runner's two cores and the phone start timed out.
     ctx.close()
     mctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -308,6 +350,13 @@ with sync_playwright() as pw:
     sw = mp.evaluate("Math.max(document.documentElement.scrollWidth, document.querySelector('.start').scrollWidth)")
     shot(mp, SHOTS + "pike-mobile.png")
     check("6 mobile no horizontal scroll", sw <= 390, f"scrollWidth={sw}")
+    pick_water(mp, "Forest tarn")
+    mp.wait_for_function(CHARTS_DRAWN)
+    shot(mp, SHOTS + "pike-mobile-waters.png")
+    sheet = mp.evaluate("(() => { const s = document.querySelector('.sheet:not([hidden])'); return s.scrollWidth - s.clientWidth; })()")
+    check("6a the water picker fits a phone", sheet <= 0, f"{sheet} px too wide")
+    pick_done = mp.locator(".sheet:visible").get_by_role("button", name="Done")
+    pick_done.click()
     mp.get_by_role("button", name="Start a new life").click(timeout=120000)
     mp.wait_for_function("window.__pike && window.__pike.sim", timeout=240000)
     mp.wait_for_timeout(1500)

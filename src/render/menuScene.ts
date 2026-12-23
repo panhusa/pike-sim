@@ -19,6 +19,8 @@ import type { FishSpecies } from "./shaders/fishSkin.glsl";
 import { domeFragment, domeVertex } from "./shaders/snell.glsl";
 import { bedMaterial, rockMaterial, stoneGeometry } from "./terrain";
 import { applyCaustics, applyWater, buildShafts, createWaterUniforms, setWaterLight } from "./water";
+import { STYLES } from "./waterStyle";
+import { waterParams, type WaterId } from "../sim/waters";
 
 /** Screen area (CSS pixels) the animal should fill, nose to tail. */
 export interface Stage {
@@ -30,6 +32,8 @@ export interface Stage {
 
 export interface MenuScene {
   setSpecies(skin: PreyKind | "pike", dir: number): void;
+  /** the animal swims in this water: its colour, its murk and its bed */
+  setWater(id: WaterId): void;
   setStage(s: Stage): void;
   dispose(): void;
 }
@@ -41,27 +45,36 @@ const SWAP_S = 0.45;
 const DIST = 1.7; // camera distance (m) on a desktop screen, which the water is tuned for
 const isCrawlerSkin = (skin: string): boolean => skin !== "pike" && isCrawler(defaultParams.prey[skin as PreyKind]);
 
+/** The ground of a water: how much there is of each kind, and its tint. A few metres hold what a lake spreads over many: patches of each, shrunk. */
+function paintBed(g: THREE.BufferGeometry, id: WaterId): void {
+  const pos = g.attributes.position!, mix = g.attributes.aMix as THREE.BufferAttribute, col = g.attributes.color as THREE.BufferAttribute;
+  const { ground } = STYLES[id];
+  for (let i = 0; i < pos.count; i++) {
+    const k = groundMix(pos.getX(i) * 3 + 60, pos.getZ(i) * 3 + 20, 2.2, 0.06, ground);
+    mix.setXYZW(i, k.gravel, k.silt * 0.6, k.algae * 0.8, k.tone);
+    col.setXYZ(i, ...ground.tint);
+  }
+  mix.needsUpdate = col.needsUpdate = true;
+}
+
 /** Rolling ground: one displaced grid over the game's ground textures. */
 function buildBed(rng: () => number): THREE.BufferGeometry {
   const n = 90;
   const g = new THREE.PlaneGeometry(14, 14, n, n).rotateX(-Math.PI / 2);
   const pos = g.attributes.position as THREE.BufferAttribute;
-  const col = new Float32Array(pos.count * 3).fill(0.5);
-  const mix = new Float32Array(pos.count * 4), at = new Float32Array(pos.count * 2);
+  const at = new Float32Array(pos.count * 2);
   const waves = Array.from({ length: 9 }, (_, i) => ({ kx: (rng() - 0.5) * 2.2 * (1 + i), kz: (rng() - 0.5) * 2.2 * (1 + i), ph: rng() * 6.28, a: 0.07 / (1 + i) }));
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     let y = 0;
     for (const w of waves) y += Math.sin(x * w.kx + z * w.kz + w.ph) * w.a;
     pos.setY(i, y - 0.02 * z);
-    // a few metres hold what a lake spreads over many: patches of each kind, shrunk
-    const k = groundMix(x * 3 + 60, z * 3 + 20, 2.2, 0.06);
-    mix.set([k.gravel, k.silt * 0.6, k.algae * 0.8, k.tone], i * 4);
     at.set([x, z], i * 2);
   }
-  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  g.setAttribute("aMix", new THREE.BufferAttribute(mix, 4));
+  g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
+  g.setAttribute("aMix", new THREE.BufferAttribute(new Float32Array(pos.count * 4), 4));
   g.setAttribute("aGround", new THREE.BufferAttribute(at, 2));
+  paintBed(g, "lake");
   g.computeVertexNormals();
   return g;
 }
@@ -76,7 +89,12 @@ export function createMenuScene(canvas: HTMLCanvasElement, gfx: GfxSettings, sti
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 40);
   const uTime = { value: 0 };
   const water = createWaterUniforms(5);
-  const clear = setWaterLight(water, { light: 0.42, season: "autumn", visibilityM: 8.5 }, "realistic").density * 0.72;
+  // thinner than in the game, and nearer the lake's clarity: this is a portrait
+  const clarity = (id: WaterId): number => {
+    const sight = waterParams(defaultParams, id).environment.visibilityClearM / defaultParams.environment.visibilityClearM;
+    return setWaterLight(water, { light: 0.42, season: "autumn", visibilityM: 8.5 * Math.sqrt(sight) }, "realistic", id).density * 0.72;
+  };
+  let clear = clarity("lake");
   // the builders below read only these; there is no lake behind the start screen
   const ctx = { scene, camera, renderer, uTime, water, gfx: { style: "stylised", quality: low ? "low" : "high", qualityChosen: true }, rng: (salt: number) => seededRng(977 + salt) } as unknown as RenderCtx;
   const rng = seededRng(41);
@@ -202,7 +220,7 @@ void main() {
   });
   scene.add(new THREE.Points(speckGeo, speckMat));
   garbage.push(speckGeo, speckMat);
-  const shafts = buildShafts(ctx);
+  const shafts = buildShafts(ctx, null);
   shafts.update({ light: 0.8 } as never, new THREE.Vector3(0, DEPTH, 0));
   garbage.push(shafts);
 
@@ -397,6 +415,14 @@ void main() {
       const ready = renderer.compileAsync(next.group, camera, scene);
       if (actor !== next) next.group.visible = false;
       void Promise.all([lakeReady, soon(ready)]).then(enter);
+    },
+    setWater(id) {
+      clear = clarity(id);
+      water.uWaterTakes.value.set(...STYLES[id].takes);
+      water.uWaterSinks.value.set(...STYLES[id].sinks);
+      paintBed(bedGeo, id);
+      shafts.setWater(id);
+      layout();
     },
     setStage(s) {
       stage = s;

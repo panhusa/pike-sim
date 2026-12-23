@@ -8,6 +8,8 @@ import { HUNTER, playerHidden, type HideRule } from "./hunter";
 import type { PikeState } from "./pike";
 import type { Simulation } from "./simulation";
 import { closestOnBody } from "./tyrant";
+import { WATERS } from "./waters";
+import type { World } from "./world";
 
 export type InsectKind = "fly" | "beetle" | "mayfly";
 export interface Insect {
@@ -88,6 +90,9 @@ export const ANGLER = {
   escapeSwimPerS: 0.09,
   escapeDecayPerS: 0.04,
   landM: 1.3,
+  bankM: 2.4, // the same from the bank: a fish keeps 1.5 m off it
+  walkSpeed: 1.3,
+  fromM: 70, // on a long water the boat comes from this far
   releaseHearts: 0.66, // health lost when landed and released
 };
 
@@ -191,12 +196,13 @@ export class Extras {
   /** Any point inside the water body, away from the shore. */
   private waterPoint(sim: Simulation, minDepth = 0.8): Vec3 {
     const w = sim.world;
+    if (w.basin) minDepth = Math.min(minDepth, w.maxDepth * 0.4);
     for (let i = 0; i < 60; i++) {
-      const x = this.rng.range(-w.size / 2, w.size / 2);
-      const z = this.rng.range(-w.size / 2, w.size / 2);
+      const { x, z } = w.scatter(this.rng);
       if (w.inWater(x, z) && w.depthAt(x, z) >= minDepth) return v3(x, 0, z);
     }
-    return v3(0, 0, 0);
+    const home = w.basin?.home(0, 0);
+    return v3(home?.x ?? 0, 0, home?.z ?? 0);
   }
 
   step(sim: Simulation, dt: number): void {
@@ -531,7 +537,11 @@ export class Extras {
     const dx = a.goal.x - a.boat.x;
     const dz = a.goal.z - a.boat.z;
     const d = Math.hypot(dx, dz);
-    if (a.phase !== "fish" && d > 0.5 && sim.world.shape === "river") {
+    if (a.phase !== "fish" && d > 0.5 && this.onFoot(sim)) {
+      const s = Math.min(ANGLER.walkSpeed * dt, d);
+      a.boat.x += (dx / d) * s;
+      a.boat.z += (dz / d) * s;
+    } else if (a.phase !== "fish" && d > 0.5 && sim.world.channel) {
       // on the river the boat follows the channel's centreline, then sidles over to its spot
       const w = sim.world;
       const ox = a.boat.x;
@@ -562,18 +572,71 @@ export class Extras {
     this.stepLure(sim, a, dt);
   }
 
+  /** On small waters the angler stands on the bank. */
+  private onFoot(sim: Simulation): boolean {
+    return WATERS[sim.world.shape].bank === true;
+  }
+
+  /** A spot at the water's edge with land behind it, and the way out to the water. */
+  private bankSpot(sim: Simulation): { x: number; z: number; way: { x: number; z: number } } {
+    const w = sim.world;
+    for (let i = 0; ; i++) {
+      const p = this.waterPoint(sim, 1);
+      for (let k = 0; k < 24; k++) {
+        const e = w.edgeDist(p.x, p.z), d = w.inward(p.x, p.z);
+        if (Math.abs(e - 0.1) < 0.1) break;
+        p.x -= d.x * (e - 0.1);
+        p.z -= d.z * (e - 0.1);
+      }
+      const way = w.inward(p.x, p.z);
+      // firm ground behind, not an island or the neck between two bends
+      if (i >= 30 || (Math.abs(w.edgeDist(p.x, p.z)) < 0.5 && w.edgeDist(p.x - way.x * 12, p.z - way.z * 12) < -7)) return { x: p.x, z: p.z, way };
+    }
+  }
+
+  /** Is there room for the boat from the middle line to here: no tree or wall standing up into its way? */
+  private boatRoom(w: World, x: number, z: number): boolean {
+    for (const s of w.solids) {
+      if (s.y + (s.kind === "rock" ? s.r : 0) < -0.6 || Math.abs(s.x - x) > 8) continue;
+      for (let k = 0; k <= 8; k++) {
+        const u = k / 8;
+        for (const from of [x - 4, x, x + 4]) if (Math.hypot(s.x - (from + (x - from) * u), s.z - (w.centreZ(from) + (z - w.centreZ(from)) * u)) < s.r + s.half + 1.3) return false;
+      }
+    }
+    return true;
+  }
+
   private arrive(sim: Simulation): void {
     const w = sim.world;
-    const goal = this.waterPoint(sim, 2);
+    if (this.onFoot(sim)) {
+      const at = this.bankSpot(sim);
+      this.angler = this.newAngler(v3(at.x - at.way.x * 12, 0, at.z - at.way.z * 12), v3(at.x, 0, at.z));
+      sim.events.push({ type: "angler-arrive", t: sim.time } as never);
+      return;
+    }
+    let goal = this.waterPoint(sim, 2);
+    if (w.solids.length) for (let i = 0; i < 40 && !this.boatRoom(w, goal.x, goal.z); i++) goal = i < 39 ? this.waterPoint(sim, 2) : v3(goal.x, 0, w.centreZ(goal.x));
     // start at the shore on the far side of the goal
     const ang = Math.atan2(goal.z, goal.x) + Math.PI + this.rng.range(-0.6, 0.6);
     let start = v3(Math.cos(ang) * w.size * 0.45, 0, Math.sin(ang) * w.size * 0.45);
-    if (w.shape === "river") {
-      const x = (goal.x > 0 ? -1 : 1) * (w.size / 2 - 7); // drifts in from the far end
+    if (w.channel) {
+      const end = w.size / 2 - 7;
+      let x = (goal.x > 0 ? -1 : 1) * end; // drifts in from the far end
+      if (w.basin && Math.abs(x - goal.x) > ANGLER.fromM) {
+        // a long water: from not so far, on the side away from whoever is there
+        const pl = sim.player();
+        x = goal.x + (pl && pl.pos.x > goal.x ? -1 : 1) * ANGLER.fromM;
+        if (Math.abs(x) > end) x = goal.x - Math.sign(x - goal.x) * ANGLER.fromM;
+      }
       start = v3(x, 0, w.centreZ(x));
     }
     if (!w.inWater(start.x, start.z)) start = this.waterPoint(sim, 0.5);
-    this.angler = {
+    this.angler = this.newAngler(start, goal);
+    sim.events.push({ type: "angler-arrive", t: sim.time } as never);
+  }
+
+  private newAngler(start: Vec3, goal: Vec3): Angler {
+    return {
       boat: start,
       boatYaw: Math.atan2(goal.z - start.z, goal.x - start.x),
       goal,
@@ -584,15 +647,19 @@ export class Extras {
       escape: 0,
       hookedT: 0,
     };
-    sim.events.push({ type: "angler-arrive", t: sim.time } as never);
   }
 
   private leave(sim: Simulation, a: Angler): void {
     a.phase = "leave";
     a.lure.state = "gone";
     const w = sim.world;
-    if (w.shape === "river") {
-      const x = (a.boat.x > 0 ? 1 : -1) * (w.size / 2 - 5); // off round the nearest bend
+    if (this.onFoot(sim)) {
+      a.goal = v3(a.boat.x - Math.cos(a.boatYaw) * 12, 0, a.boat.z - Math.sin(a.boatYaw) * 12);
+      return;
+    }
+    if (w.channel) {
+      let x = (a.boat.x > 0 ? 1 : -1) * (w.size / 2 - 5); // off round the nearest bend
+      if (w.basin) x = a.boat.x + clamp(x - a.boat.x, -ANGLER.fromM, ANGLER.fromM);
       a.goal = v3(x, 0, w.centreZ(x));
       return;
     }
@@ -602,12 +669,15 @@ export class Extras {
 
   private cast(sim: Simulation, a: Angler): void {
     const w = sim.world;
+    const foot = this.onFoot(sim);
     for (let i = 0; i < 20; i++) {
-      const ang = this.rng.range(0, Math.PI * 2);
-      const r = this.rng.range(ANGLER.castMin, ANGLER.castMax);
+      const ang = foot ? a.boatYaw + this.rng.range(-1.2, 1.2) : this.rng.range(0, Math.PI * 2);
+      const r = foot ? this.rng.range(ANGLER.castMin * 0.4, ANGLER.castMax * 0.9) : this.rng.range(ANGLER.castMin, ANGLER.castMax);
       const x = a.boat.x + Math.cos(ang) * r;
       const z = a.boat.z + Math.sin(ang) * r;
-      if (!w.inWater(x, z) || w.depthAt(x, z) < 0.8) continue;
+      if (!w.inWater(x, z) || w.depthAt(x, z) < Math.min(0.8, w.maxDepth * 0.3)) continue;
+      // reeled in over water all the way
+      if (w.basin && [0.15, 0.3, 0.45, 0.6, 0.75, 0.9].some((k) => w.edgeDist(a.boat.x + (x - a.boat.x) * k, a.boat.z + (z - a.boat.z) * k) < 0.3)) continue;
       const depth = Math.min(w.depthAt(x, z) - 0.3, this.rng.range(0.5, 1.8));
       a.lure = { id: a.lure.id, pos: v3(x, -0.05, z), vel: v3(), state: "sink", t: 0, depth };
       return;
@@ -710,7 +780,7 @@ export class Extras {
       pk.pos.y += (dy / d) * pull;
       pk.pos.z += (dz / d) * pull;
     }
-    if (Math.hypot(dx, dz) < ANGLER.landM && pk.pos.y > -0.6) {
+    if (Math.hypot(dx, dz) < (this.onFoot(sim) ? ANGLER.bankM : ANGLER.landM) && pk.pos.y > -0.6) {
       a.hookedId = null;
       a.lure.state = "gone";
       a.lure.t = 0;

@@ -18,6 +18,7 @@ import { spawnPrey, stepPrey, preySpeed, type PreyState } from "./prey";
 import { growPreyDay, preyMortalityDay } from "./preyLife";
 import { cohortsDay, stepSpawning, type Cohort, type SpawnState } from "./spawning";
 import { World } from "./world";
+import { stockOf, waterOf, waterParams, WATERS } from "./waters";
 import { HUNTER, hunterInput, hunterMinLength, hunterParams, type Hunter } from "./hunter";
 import { closestOnBody, TYRANT, TYRANT_CHARGE_MAX_S, TYRANT_LEAVE_S, TYRANT_SPAWN_M, tyrantInput, type Tyrant } from "./tyrant";
 import { ANGLER, Extras, FROG, type ExtraEvent, type Insect } from "./extras";
@@ -100,6 +101,9 @@ export function shelteredDrift(lengthCm: number): number {
   return clamp((lengthCm - 2.5) / 10, 0, 1);
 }
 
+/** Middle of a pike to a little behind the tip of its nose, m per cm of length. */
+const NOSE_CM = 0.0043;
+
 const NO_INPUT: PikeInput = { throttle: 0, yawRate: 0, pitchRate: 0, burst: false };
 
 export class Simulation {
@@ -159,11 +163,12 @@ export class Simulation {
   capacity = new Map<PreyKind, number>();
 
   constructor(opts: SimOptions = {}, restore?: SimState) {
-    this.p = opts.params ?? defaultParams;
+    this.settings = opts.settings ?? presetSettings("natural", "permadeath", opts.params ?? defaultParams);
+    const water = waterOf(this.settings.map);
+    this.p = waterParams(opts.params ?? defaultParams, water);
     this.seed = opts.seed ?? 1;
     this.rng = new Rng(this.seed);
-    this.settings = opts.settings ?? presetSettings("natural", "permadeath", this.p);
-    this.world = new World(this.p.world, this.seed * 7919, this.settings.map === "river" ? "river" : "lake", this.settings.big === true);
+    this.world = new World(this.p.world, this.seed * 7919, water, this.settings.big === true);
     this.extras = new Extras(this.seed);
     this.startDay = opts.startDay ?? 120; // spring
     this.spawn = { year: Math.floor(this.startDay / this.p.environment.yearLengthDays), openDay: null, dwell: {} };
@@ -175,12 +180,14 @@ export class Simulation {
       return;
     }
     // game-size water: stock it at 75% of the small water's density, so it is not empty but the frame stays light
-    const scale = (opts.preyScale ?? 1) * (this.world.big ? this.world.areaMul * 0.75 : 1);
+    const kindOf = WATERS[water];
+    const scale = (opts.preyScale ?? 1) * (this.world.big ? this.world.areaMul * 0.75 : 1) * (kindOf.density ?? 1);
     for (const kind of Object.keys(this.p.prey) as PreyKind[]) {
       const spec = this.p.prey[kind];
       if (isArcadeOnly(spec)) continue; // bream and tench arrive only through the game's restock
       const [minS, maxS] = spec.schooling.size as [number, number];
-      const target = Math.round((kind === "roach" ? 60 : kind === "perch" ? 36 : 28) * scale);
+      const target = Math.round((kind === "roach" ? 60 : kind === "perch" ? 36 : 28) * scale * stockOf(water, kind));
+      if (target === 0) continue; // does not live here
       this.capacity.set(kind, Math.round(target * 1.6));
       let placed = 0;
       while (placed < target) {
@@ -190,7 +197,7 @@ export class Simulation {
       }
     }
     const [lo, hi] = this.p.rival.lengthCmRange as [number, number];
-    for (let i = 0; i < this.settings.rivalCount; i++) {
+    for (let i = 0, n = Math.round(this.settings.rivalCount * (kindOf.rivals ?? 1)); i < n; i++) {
       const len = this.rng.range(lo, hi) * this.settings.rivalSizeScale;
       this.addRival(len, this.rng.next() < this.p.pike.maleFraction ? "male" : "female");
     }
@@ -572,6 +579,14 @@ export class Simulation {
 
   private randomWaterPos(depthFrac: number): Vec3 {
     const half = this.world.size / 2;
+    const { basin, maxDepth } = this.world;
+    if (basin)
+      for (let i = 0; ; i++) {
+        const { x, z } = this.world.scatter(this.rng), d = this.world.depthAt(x, z);
+        if (!this.world.inWater(x, z) || (d < Math.min(1, maxDepth * 0.35) && i < 200)) continue;
+        const pos = v3(x, -d * depthFrac, z);
+        if (!this.world.inSolid(pos)) return pos;
+      }
     for (;;) {
       const x = this.rng.range(-half, half) * 0.8;
       const z = this.rng.range(-half, half) * 0.8;
@@ -636,16 +651,15 @@ export class Simulation {
         } else input = homingInput(pk, t.pos);
       }
       // out of the water (game leap): ballistic flight instead of swimming; burst timers still run down
-      const flying = this.airborne.has(pk.id);
+      const flying = this.airborne.has(pk.id), was = pk.pos;
       if (flying) {
         pk.burstCooldown = Math.max(0, pk.burstCooldown - dt);
         pk.burstTimeLeft = Math.max(0, pk.burstTimeLeft - dt);
       } else {
         if (this.chill && this.isHuman(pk)) pk.health = Math.max(pk.health, 0.5); // hunger never kills in chill
-        const from = pk.pos;
         stepPike(pk, input, this.env.tempC, dt, this.paramsFor(pk), this.bioScale);
-        if (pk.flick) flickBack(pk, from, this.world, this.paramsFor(pk).pike.burstDurationS, dt);
-        if (this.world.shape === "river") this.drift(pk.pos, dt * this.nurseryDrift(pk));
+        if (pk.flick) flickBack(pk, was, this.world, this.paramsFor(pk).pike.burstDurationS, dt);
+        if (this.world.flows) this.drift(pk.pos, dt * this.nurseryDrift(pk));
         if (this.isHuman(pk) && isWalker(this.settings.species) && !pk.flick) walkOnBottom(pk, this.world, dt, staysDown(this.settings.species));
       }
       if (this.arcade && this.isHuman(pk) && pk.alive && pk.health < 1 && condition(pk, this.paramsFor(pk)) >= 0.8)
@@ -662,7 +676,14 @@ export class Simulation {
       }
       const leaping = this.arcade && pk.alive && this.isHuman(pk) && !isWalker(this.settings.species) && (this.extras.angler?.hookedId ?? -1) !== pk.id && leapStep(this, pk, dt, true);
       if (leaping) this.world.confineXZ(pk.pos);
-      else this.world.confine(pk.pos, this.isHuman(pk) && isWalker(this.settings.species) ? 0 : 0.1);
+      else {
+        const walks = this.isHuman(pk) && isWalker(this.settings.species);
+        this.world.confine(pk.pos, walks ? 0 : 0.1);
+        if (!walks) {
+          this.world.clearNose(pk.pos, pk.yaw, pk.pitch, pk.lengthCm * NOSE_CM, 0.02);
+          if (this.world.solids.length && pk.alive) this.findWayPast(pk, was, dt);
+        }
+      }
       if (this.arcade && pk.alive && !leaping) this.extras.afterPikeStep(this, pk, starting, dt, (p) => this.landed(p));
       if (pk.burstTimeLeft <= 0) this.clearAttempts(pk.id);
     }
@@ -684,8 +705,9 @@ export class Simulation {
       if (!f.alive) continue;
       const mates = schools.get(f.schoolId) ?? [];
       // a crayfish or crab holds on to the bed; only one in mid-leap is carried
-      if (this.world.shape === "river" && !(f.crawl && f.crawl.lift <= 0)) this.drift(f.pos, this.arcade && f.lengthCm < 6 ? dt * shelteredDrift(f.lengthCm) : dt);
-      if (stepPrey(f, mates, live, this.env, this.world, dt, this.rng, this.p, noticeOf, enemies)) {
+      const carried = this.arcade && f.lengthCm < 6 ? shelteredDrift(f.lengthCm) : 1;
+      if (this.world.flows && !(f.crawl && f.crawl.lift <= 0)) this.drift(f.pos, dt * carried);
+      if (stepPrey(f, mates, live, this.env, this.world, dt, this.rng, this.p, noticeOf, enemies, carried)) {
         const nearest = live.reduce((m, k) => Math.min(m, dist(k.pos, f.pos)), Infinity);
         this.events.push({ type: "bolt", preyId: f.id, pikeDistance: nearest, t: this.time });
         // Alarm spreads through the school: neighbours get a startle even without seeing the pike.
@@ -818,6 +840,30 @@ export class Simulation {
     return this.arcade && this.isHuman(pk) && pk.lengthCm < NURSERY_END_CM ? shelteredDrift(pk.lengthCm) : 1;
   }
 
+  /** A fish that swims against a stone, a trunk or a wall does not hang there: it slips round it, or over it. `was`: where it came from. */
+  private findWayPast(pk: PikeState, was: Vec3, dt: number): void {
+    const w = this.world, half = pk.lengthCm * NOSE_CM, way = pk.speed * dt, c = Math.cos(pk.yaw), s = Math.sin(pk.yaw);
+    if (!pk.past) {
+      const went = (pk.pos.x - was.x) * c + (pk.pos.z - was.z) * s;
+      pk.pressed = pk.speed > 0.05 && went < way * 0.35 ? (pk.pressed ?? 0) + dt : 0;
+      if (pk.pressed < 0.2) return;
+      pk.pressed = 0;
+      const side = w.wayPast(pk.pos, pk.yaw, half);
+      if (side !== null) pk.past = { side, left: 3 };
+      return;
+    }
+    pk.past.left -= dt;
+    if (pk.past.left <= 0 || pk.speed < 0.05 || w.openAhead(pk.pos, pk.yaw, half, 0.25)) {
+      delete pk.past;
+      return;
+    }
+    // sideways and a little back, so that it comes out of a gap between two stones
+    const { side } = pk.past;
+    pk.pos = side === 0 ? v3(was.x, was.y + way * 0.8, was.z) : v3(was.x - (s * side * 0.9 + c * 0.25) * way, was.y, was.z + (c * side * 0.9 - s * 0.25) * way);
+    w.confine(pk.pos, 0.1);
+    w.clearNose(pk.pos, pk.yaw, pk.pitch, half, 0.02);
+  }
+
   /** River current carries a fish (it swims against it to hold station). */
   drift(pos: Vec3, dt: number): void {
     const c = this.world.currentAt(pos.x, pos.y, pos.z);
@@ -926,11 +972,12 @@ export class Simulation {
     this.restockIn = 6;
     let best: PreyKind | null = null;
     let bestFill = ARCADE_STOCK;
-    const roachCap = this.capacity.get("roach") ?? 0;
+    const water = this.world.shape;
+    const roachCap = (this.capacity.get("roach") ?? 0) / (stockOf(water, "roach") || 1);
     const caps: [PreyKind, number][] = [...this.capacity];
     const noble = nobleStockFactor(signalDensity(this)); // crayfish plague keeps noble crayfish scarce
     for (const kind of Object.keys(this.p.prey) as PreyKind[])
-      if (isArcadeOnly(this.p.prey[kind])) caps.push([kind, Math.max(1, Math.round(roachCap * (ARCADE_ONLY_STOCK[kind] ?? 0.2) * (kind === "nobleCrayfish" ? noble : 1)))]);
+      if (isArcadeOnly(this.p.prey[kind]) && stockOf(water, kind) > 0) caps.push([kind, Math.max(1, Math.round(roachCap * (ARCADE_ONLY_STOCK[kind] ?? 0.2) * stockOf(water, kind) * (kind === "nobleCrayfish" ? noble : 1)))]);
     for (const [kind, cap] of caps) {
       const minL = (this.p.prey[kind].lengthCm as [number, number])[0] * 0.7; // nursery babies do not count
       const fill = this.prey.filter((f) => f.alive && f.kind === kind && f.lengthCm >= minL).length / cap;
@@ -958,7 +1005,7 @@ export class Simulation {
     if (this.nurseryIn > 0) return;
     this.nurseryIn = 2;
     const small = this.pikes.filter((k) => k.alive && this.isHuman(k) && k.lengthCm < NURSERY_END_CM);
-    const kinds: PreyKind[] = ["roach", "rudd", "perch"];
+    const kinds = (["roach", "rudd", "perch"] as PreyKind[]).filter((kind) => stockOf(this.world.shape, kind) > 0);
     for (const f of this.prey) {
       if (!f.alive || f.lengthCm >= 6) continue;
       const near = small.some((h) => Math.hypot(h.pos.x - f.pos.x, h.pos.z - f.pos.z) < Math.max(3, h.lengthCm * 1.2) && f.lengthCm < h.lengthCm * 0.8);
@@ -1049,9 +1096,18 @@ export function placePlayerNearPrey(sim: Simulation, gapM = 7, pike: PikeState |
     if (d < bd) [bd, best] = [d, f];
   }
   if (!best || bd <= gapM) return;
-  if (sim.world.shape === "river") {
+  if (sim.world.flows) {
     // upstream of the fish, facing down at it: the current carries you in
-    pl.pos = v3(best.pos.x - gapM, best.pos.y, best.pos.z);
+    const z = sim.world.basin ? best.pos.z + sim.world.centreZ(best.pos.x - gapM) - sim.world.centreZ(best.pos.x) : best.pos.z;
+    pl.pos = v3(best.pos.x - gapM, best.pos.y, z);
+  } else if (!sim.world.round) {
+    // the side with the most open water
+    let room = -Infinity;
+    for (let a = 0; a < 16; a++) {
+      const x = best.pos.x + Math.cos(a * 0.3927) * gapM, z = best.pos.z + Math.sin(a * 0.3927) * gapM;
+      const r = Math.min(sim.world.edgeDist(x, z), sim.world.edgeDist((x + best.pos.x) / 2, (z + best.pos.z) / 2));
+      if (r > room) [room, pl.pos] = [r, v3(x, best.pos.y, z)];
+    }
   } else {
     const r = Math.hypot(best.pos.x, best.pos.z) || 1;
     pl.pos = v3(best.pos.x - (best.pos.x / r) * gapM, best.pos.y, best.pos.z - (best.pos.z / r) * gapM);

@@ -1,10 +1,11 @@
 /** The choices for a new life: what the player can set, and the form that sets it. */
 import type { DangerPreset, DeathMode } from "../sim/settings";
-import type { MapShape } from "../sim/world";
+import { WATER_IDS, waterOf, WATERS, type WaterId } from "../sim/waters";
 import { startLengthCm } from "../sim/nursery";
 import { defaultParams } from "../sim/params";
-import { h, options } from "./dom";
+import { h, options, p } from "./dom";
 import type { SlotNo, SlotSummary } from "./slots";
+import { chartCanvas, drawChart, factsOf, waterAt } from "./waterChart";
 
 const MODES: [DeathMode, string][] = [
   ["permadeath", "Permadeath: one life, then the save is erased"],
@@ -19,7 +20,7 @@ export interface NewLifeConfig {
   rivalSizeScale: number;
   aggression: number;
   seed: number;
-  map: MapShape;
+  map: WaterId;
   /** nothing can kill you: just swim and hunt */
   chill: boolean;
   /** growth speed multiplier (the Growth option) */
@@ -51,11 +52,48 @@ export function startChoice(value: string): { startEgg: boolean; startCm?: numbe
 
 export const startSelect = (): HTMLSelectElement => options(h("select"), START_AS);
 export const growthSelect = (): HTMLSelectElement => options(h("select"), [["1", "Normal"], ["3", "Fast (x3)"], ["8", "Very fast (x8)"]]);
-export const mapSelect = (): HTMLSelectElement => options(h("select"), [["lake", "Lake: still water, reed beds, deep middle"], ["river", "River: current, deep pools and fast riffles"]]);
-export const mapOf = (sel: HTMLSelectElement): MapShape => (sel.value === "river" ? "river" : "lake");
 
-const WATER_NAME: Record<MapShape, string> = { lake: "Lake", river: "River" };
-export const slotName = (s: { map: MapShape; n: number }): string => `${WATER_NAME[s.map]} ${s.n}`;
+export interface WaterPicker {
+  el: HTMLElement;
+  value(): WaterId;
+  /** draws the charts, the chosen one first, and one at a time so that the page keeps answering */
+  draw(): void;
+}
+
+/** The waters to choose from, each with the depth chart of what this seed makes of it. */
+export function waterPicker(name: string, seed: () => number): WaterPicker {
+  const cards = WATER_IDS.map((id) => {
+    const input = h("input", { type: "radio", name, value: id, checked: id === "lake" }), chart = chartCanvas();
+    return { id, input, chart, el: h("label", {}, input, chart, h("span", { textContent: WATERS[id].name })) };
+  });
+  const value = (): WaterId => waterOf(cards.find((c) => c.input.checked)?.id);
+  const blurb = p(""), facts = p("");
+  let drawing = 0;
+  const describe = (): void => {
+    blurb.textContent = WATERS[value()].blurb;
+    facts.textContent = drawing ? factsOf(waterAt(value(), seed())) : "";
+  };
+  const grid = h("fieldset", { className: "waters" }, h("legend", { textContent: "Water" }), ...cards.map((c) => c.el));
+  grid.addEventListener("change", describe);
+  describe();
+  return {
+    el: h("div", {}, grid, h("div", { className: "water-about" }, blurb, facts)),
+    value,
+    draw() {
+      const mine = ++drawing, todo = [...cards].sort((a, b) => Number(b.input.checked) - Number(a.input.checked));
+      const next = (): void => {
+        const c = todo.shift();
+        if (!c || mine !== drawing || !c.chart.isConnected) return;
+        drawChart(c.chart, waterAt(c.id, seed()));
+        setTimeout(next, 0);
+      };
+      next();
+      describe();
+    },
+  };
+}
+
+export const slotName = (s: { map: WaterId; n: number }): string => `${WATERS[s.map].name} ${s.n}`;
 
 export interface NewLifeForm {
   el: HTMLElement;
@@ -64,6 +102,10 @@ export interface NewLifeForm {
   /** The settings, or null when the player backs out of replacing a save. */
   read(species: string): NewLifeConfig | null;
   onChange(fn: () => void): void;
+  water(): WaterId;
+  seed(): number;
+  /** draws the water charts (when the form comes into view) */
+  draw(): void;
 }
 
 export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLifeForm {
@@ -82,13 +124,14 @@ export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLife
   };
   const custom = h("div", { className: "rows", hidden: true }, row("Rival pikes", rivals), row("Rival size", size), row("Aggression", aggr));
   const danger = h("div", { className: "rows", hidden: true }, h("label", {}, "Death mode", mode), h("label", {}, "Danger", preset), custom);
-  const map = mapSelect();
   const start = startSelect();
   const growth = growthSelect();
   const slotSel = h("select");
   const seed = h("input", { type: "number", value: String(defaultSeed ?? Math.floor(Math.random() * 1e9)) });
+  const seedNo = (): number => Number(seed.value) || 1;
+  const water = waterPicker("water", seedNo);
 
-  const slotsOf = (): SlotSummary[] => slots.filter((x) => x.map === mapOf(map));
+  const slotsOf = (): SlotSummary[] => slots.filter((x) => x.map === water.value());
   const fillSlots = (): void => {
     const list = slotsOf();
     slotSel.replaceChildren(
@@ -97,18 +140,19 @@ export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLife
     slotSel.value = String((list.find((x) => x.empty && !x.corrupt) ?? list[0])?.n ?? 1);
   };
   fillSlots();
-  map.addEventListener("change", fillSlots);
+  water.el.addEventListener("change", fillSlots);
+  seed.addEventListener("change", water.draw);
   preset.addEventListener("change", () => (custom.hidden = preset.value !== "custom"));
   play.addEventListener("change", () => (danger.hidden = play.value === "chill"));
 
-  const el = h("div", { className: "rows" }, h("label", {}, "Play", play), danger, h("label", {}, "Water", map), h("label", {}, "Start as", start), h("label", {}, "Growth", growth), h("label", {}, "Save slot", slotSel), h("label", {}, "Seed", seed));
+  const el = h("div", { className: "rows" }, water.el, h("label", {}, "Play", play), danger, h("label", {}, "Start as", start), h("label", {}, "Growth", growth), h("label", {}, "Save slot", slotSel), h("label", {}, "Seed", seed));
   return {
     el,
     summary(species) {
       // small species start shorter than the stage asked for
       const from = start.value === "egg" ? "from a larva" : `from ${Math.round(startLengthCm({ ...startChoice(start.value), species }, defaultParams))} cm`;
       const growing = growth.value === "1" ? "" : `, growth x${growth.value}`;
-      return `${WATER_NAME[mapOf(map)]}, ${play.value}, ${from}${growing}`;
+      return `${WATERS[water.value()].name}, ${play.value}, ${from}${growing}`;
     },
     read(species) {
       const target = slotsOf().find((x) => String(x.n) === slotSel.value);
@@ -120,8 +164,8 @@ export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLife
         rivalCount: Number(rivals.value),
         rivalSizeScale: Number(size.value),
         aggression: Number(aggr.value),
-        seed: Number(seed.value) || 1,
-        map: mapOf(map),
+        seed: seedNo(),
+        map: water.value(),
         chill: play.value === "chill",
         growthMul: Number(growth.value) || 1,
         ...startChoice(start.value),
@@ -132,5 +176,8 @@ export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLife
     onChange(fn) {
       el.addEventListener("change", fn);
     },
+    water: water.value,
+    seed: seedNo,
+    draw: water.draw,
   };
 }

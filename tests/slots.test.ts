@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { listSlots, migrateV1, slotKey, slotStore, SLOTS_PER_MAP } from "../src/ui/slots";
+import { describe, expect, it, vi } from "vitest";
+import { lifeOf, listSlots, migrateV1, slotKey, slotStore, SLOTS_PER_MAP } from "../src/ui/slots";
 import { Simulation } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
 import { defaultParams } from "../src/sim/params";
 import { toSaveFile } from "../src/sim/save";
+import { WATER_IDS } from "../src/sim/waters";
 import type { MapShape } from "../src/sim/world";
 
 function fakeStorage(): Storage & { keys(): string[] } {
@@ -34,14 +35,30 @@ describe("save slots", () => {
     expect(slotKey("lake", 1)).toBe("pike.save.v2.lake.1");
   });
 
-  it("lists six empty slots on empty storage, lake 1-3 then river 1-3", () => {
+  it("lists three empty slots for every water, in the order of the picker", () => {
     const list = listSlots(fakeStorage());
-    expect(list.map((s) => `${s.map}${s.n}`)).toEqual(["lake1", "lake2", "lake3", "river1", "river2", "river3"]);
+    expect(list.map((s) => `${s.map}${s.n}`)).toEqual(WATER_IDS.flatMap((id) => [1, 2, 3].map((n) => `${id}${n}`)));
     expect(list.every((s) => s.empty && !s.corrupt)).toBe(true);
   });
 
+  it("a life in any water is listed with its own water", () => {
+    const st = fakeStorage();
+    for (const id of WATER_IDS) st.setItem(slotKey(id, 2), lifeText(id, 30));
+    const filled = listSlots(st).filter((s) => !s.empty);
+    expect(filled.map((s) => [s.map, lifeOf(s).world.shape])).toEqual(WATER_IDS.map((id) => [id, id]));
+  });
+
+  it("listing brings no life back: that takes a tenth of a second each, and only one will be played", () => {
+    const st = fakeStorage(), wake = vi.spyOn(Simulation, "fromState");
+    for (const id of WATER_IDS) st.setItem(slotKey(id, 1), lifeText(id, 30));
+    const list = listSlots(st);
+    expect(list.filter((s) => !s.empty)).toHaveLength(WATER_IDS.length);
+    expect(wake).not.toHaveBeenCalled();
+    wake.mockRestore();
+  });
+
   it("is safe without storage", () => {
-    expect(listSlots(null)).toHaveLength(6);
+    expect(listSlots(null)).toHaveLength(WATER_IDS.length * SLOTS_PER_MAP);
     expect(() => migrateV1(null)).not.toThrow();
     expect(slotStore(null, "lake", 1).load()).toBeNull();
   });
@@ -55,13 +72,14 @@ describe("save slots", () => {
     expect(s.lengthCm).toBeCloseTo(40, 1);
     expect(typeof s.ageDays).toBe("number");
     expect(s.savedAt).toBe("2026-11-20T10:00:00.000Z");
-    expect(s.sim?.player()?.lengthCm).toBeCloseTo(40, 1);
+    expect(s.state?.settings.chill ?? false).toBe(false);
+    expect(lifeOf(s).player()?.lengthCm).toBeCloseTo(40, 1);
   });
 
   it("an unreadable save shows as empty and corrupt", () => {
     const st = fakeStorage();
     st.setItem(slotKey("river", 3), "{nope");
-    const s = listSlots(st)[5]!;
+    const s = listSlots(st).find((x) => x.map === "river" && x.n === 3)!;
     expect(s.empty).toBe(true);
     expect(s.corrupt).toBe(true);
   });

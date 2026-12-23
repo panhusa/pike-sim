@@ -1,6 +1,6 @@
 // Life bot: a whole game life, played by a simple bot, with the game layer the browser runs (hunter clock,
 // stage trials, tyrant caller, angler at stage 7, goals). Reports where the game is slow, dry, unfair or stuck.
-// Run: npx tsx scripts/life-bot.ts   env: MAP=lake|river CHILL=1|0 SEEDS=1,2 MIN=40 G=1 START=egg|<cm> JSON=1
+// Run: npx tsx scripts/life-bot.ts   env: MAP=lake,river,... (or all; see src/sim/waters.ts) CHILL=1|0 SEEDS=1,2 MIN=40 G=1 START=egg|<cm> JSON=1
 import { Simulation, type SimEvent } from "../src/sim/simulation";
 import { presetSettings } from "../src/sim/settings";
 import { defaultParams } from "../src/sim/params";
@@ -14,6 +14,7 @@ import { AMBUSH_WINDOW_S as GAME_WINDOW, TRIALS } from "../src/game/trials";
 import { TyrantCaller } from "../src/game/tyrantCall";
 import { DangerClock } from "../src/game/danger";
 import type { PikeInput, PikeState } from "../src/sim/pike";
+import { WATER_IDS, waterOf, type WaterId } from "../src/sim/waters";
 
 const MIN = Number(process.env.MIN ?? 40);
 /** ambush trial: seconds the bot waits hidden before hunting for 15 s */
@@ -36,7 +37,7 @@ const away = (pl: PikeState, from: { x: number; z: number }, m = 12): Vec3 => {
 };
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-export function runLife(seed: number, map: "lake" | "river", chill: boolean, growthMul: number, start: string) {
+export function runLife(seed: number, map: WaterId, chill: boolean, growthMul: number, start: string) {
   const startEgg = start === "egg";
   const settings = { ...presetSettings("gentle", "permadeath", defaultParams), map, chill, big: true, growthMul, startEgg, ...(startEgg ? {} : { startCm: Number(start) }) };
   const sim = new Simulation({ seed, settings });
@@ -62,6 +63,10 @@ export function runLife(seed: number, map: "lake" | "river", chill: boolean, gro
     trialT: {} as Record<string, number>,
     tyrant: [] as string[], endCm: 0, playMin: 0,
     threatBusyS: 0,
+    /** swimming hard and getting nowhere: against a bank, a wall or a stone */
+    stuckS: 0,
+    /** why strikes failed */
+    missWhy: {} as Record<string, number>,
     /** closest body-to-body distance (m) each hunter got */
     huntClosest: [] as number[],
     /** strikes and catches while the ambush trial runs: from hiding (stillness in cover just before) or in the open */
@@ -92,7 +97,7 @@ export function runLife(seed: number, map: "lake" | "river", chill: boolean, gro
     playT += DT;
     if (process.env.PROGRESS && i % 3600 === 0) {
       const now = Date.now();
-      process.stderr.write(`[${map} ${chill ? "chill" : "chall"} s${seed}] t=${Math.round(playT)}s ${pl.lengthCm.toFixed(1)}cm prey=${sim.prey.length} pikes=${sim.pikes.length} insects=${sim.extras.insects.length} lastMin=${((now - wallMark) / 1000).toFixed(1)}s wall=${Math.round((now - wall0) / 1000)}s\n`);
+      process.stderr.write(`[${map} ${chill ? "chill" : "chall"} s${seed}] t=${Math.round(playT)}s ${pl.lengthCm.toFixed(1)}cm at ${pl.pos.x.toFixed(0)},${pl.pos.z.toFixed(0)} ${(-pl.pos.y).toFixed(1)}m catches=${out.catches} stuck=${out.stuckS.toFixed(0)}s goal=${goals.current.id} prey=${sim.prey.length} pikes=${sim.pikes.length} insects=${sim.extras.insects.length} lastMin=${((now - wallMark) / 1000).toFixed(1)}s wall=${Math.round((now - wall0) / 1000)}s\n`);
       wallMark = now;
     }
     // --- the game layer (GameSession.frame, authority side)
@@ -177,7 +182,9 @@ export function runLife(seed: number, map: "lake" | "river", chill: boolean, gro
     }
     if (!input.burst && burstCd <= 0 && lungeCandidate(sim, pl)) { input.burst = true; burstCd = 0.3; }
     sim.setInput(pl.id, input);
+    const from = { x: pl.pos.x, z: pl.pos.z };
     sim.step(DT);
+    if (input.throttle > 0.5 && Math.hypot(pl.pos.x - from.x, pl.pos.z - from.z) < 0.1 * L * DT) out.stuckS += DT;
     for (const e of sim.events as SimEvent[]) onEvent(e);
     sim.events.length = 0;
   }
@@ -200,6 +207,7 @@ export function runLife(seed: number, map: "lake" | "river", chill: boolean, gro
       case "miss": case "strike-empty":
         if (e.pikeId !== me || (e.type === "miss" && e.reason === "full")) return;
         out.misses++;
+        out.missWhy[e.type === "miss" ? e.reason : "empty"] = (out.missWhy[e.type === "miss" ? e.reason : "empty"] ?? 0) + 1;
         if (goals.current.id === "trial-ambush") out.ambush[e.type === "miss" ? "miss-" + e.reason : "empty"] = (out.ambush[e.type === "miss" ? "miss-" + e.reason : "empty"] ?? 0) + 1;
         push({ type: "miss" }); return;
       case "bitten": if (e.pikeId === me) out.bites++; return;
@@ -227,6 +235,7 @@ export function runLife(seed: number, map: "lake" | "river", chill: boolean, gro
   out.endCm = +pl.lengthCm.toFixed(1);
   out.playMin = +(playT / 60).toFixed(1);
   out.threatBusyS = Math.round(out.threatBusyS);
+  out.stuckS = Math.round(out.stuckS);
   (out as Record<string, unknown>).currentGoal = goals.current.id;
   (out as Record<string, unknown>).trialStuckS = goals.current.trial ? Math.round(playT - trialStart) : 0;
   return out;
@@ -251,7 +260,7 @@ function mulberry(a: number): () => number {
 }
 
 if (process.argv[1]?.endsWith("life-bot.ts")) {
-  const maps = (process.env.MAP ? [process.env.MAP] : ["lake", "river"]) as ("lake" | "river")[];
+  const maps = process.env.MAP === "all" ? WATER_IDS : (process.env.MAP ?? "lake,river").split(",").map(waterOf);
   const chills = process.env.CHILL ? [process.env.CHILL === "1"] : [true, false];
   for (const map of maps)
     for (const chill of chills)

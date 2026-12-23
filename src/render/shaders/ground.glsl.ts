@@ -136,12 +136,13 @@ const surfaces = [
   col = mix(vec3(0.05, 0.064, 0.024), vec3(0.18, 0.195, 0.082), clamp(0.25 + 1.3 * cushion + 0.55 * thread, 0.0, 1.0));
   col = mix(col, vec3(0.19, 0.15, 0.07), smoothstep(0.1, 0.35, gFbm(uv, vec2(5.0), 3, 78.0)) * 0.6) * (1.0 + 0.4 * grain2);`,
   /* glsl */ `
-  // rock: broad weathering, pits, hairline cracks, pale lichen spots
+  // rock: broad weathering, pits, short jagged cracks that come and go, pale lichen spots
   float broad = gFbm(uv, vec2(4.0), 6, 81.0), pit = gFbm(uv, vec2(40.0), 3, 84.0);
-  float crack = smoothstep(0.93, 0.995, gRidge(uv + 0.03 * gFbm(uv, vec2(9.0), 2, 88.0), vec2(3.0), 1, 87.0) * 2.0);
-  h = 0.5 + 0.7 * broad + 0.18 * pit + 0.03 * grain - 0.22 * crack;
+  vec2 q = uv + 0.045 * vec2(gFbm(uv, vec2(12.0), 2, 88.0), gFbm(uv, vec2(12.0), 2, 89.0));
+  float crack = smoothstep(0.9, 0.99, gRidge(q, vec2(5.0), 1, 87.0) * 2.0) * smoothstep(0.06, 0.24, gFbm(uv, vec2(6.0), 3, 86.0));
+  h = 0.5 + 0.7 * broad + 0.22 * pit + 0.03 * grain - 0.14 * crack;
   col = mix(vec3(0.17, 0.165, 0.15), vec3(0.4, 0.38, 0.34), clamp(0.5 + 1.1 * broad + 0.7 * pit, 0.0, 1.0));
-  col *= (1.0 + 0.4 * grain + 0.35 * grain2) * (1.0 - 0.6 * crack);
+  col *= (1.0 + 0.4 * grain + 0.35 * grain2) * (1.0 - 0.45 * crack);
   vec3 lich = gStones(uv, 17.0, 0.22, 91.0);
   col = mix(col, vec3(0.44, 0.45, 0.36), smoothstep(0.0, 0.3, lich.x + 0.25 * pit) * 0.5 * step(0.001, lich.x));`,
   /* glsl */ `

@@ -20,6 +20,8 @@ export const absorptionPars = /* glsl */ `
 uniform vec3 uWaterShallow;
 uniform vec3 uWaterDeep;
 uniform float uWaterDensity;
+uniform vec3 uWaterTakes; // how fast red, green and blue go on the way to the eye
+uniform vec3 uWaterSinks; // and of the daylight, on its way down
 uniform float uWaterFloor;
 uniform float uWaterMaxDepth;
 uniform float uWaterBands;
@@ -72,10 +74,10 @@ vec3 airHaze(vec3 col, float way) { return mix(uAirHorizon, col, exp(-way * ${AI
 vec3 waterVolume(vec3 col, vec3 albedo, vec3 wp) {
   float share = underwaterShare(wp);
   if (share <= 0.0) return airHaze(col, length(wp - cameraPosition)); // in the air, seen from the air
-  col *= exp(-max(0.0, -wp.y) * uWaterDensity * 0.18 * vec3(2.0, 0.75, 1.0));
+  col *= exp(-max(0.0, -wp.y) * uWaterDensity * 0.18 * uWaterSinks);
   col = max(col, albedo * uWaterFloor * vec3(0.85, 0.95, 1.15));
-  // red goes first, green last
-  vec3 f = 1.0 - exp(-uWaterDensity * length(wp - cameraPosition) * share * vec3(1.35, 1.0, 1.08));
+  // red goes first, green last; in brown water blue goes first
+  vec3 f = 1.0 - exp(-uWaterDensity * length(wp - cameraPosition) * share * uWaterTakes);
   col = mix(col, waterRayTint(wp), f);
   return share < 1.0 && cameraPosition.y > 0.0 ? airHaze(col, length(wp - cameraPosition) * (1.0 - share)) : col;
 }`;

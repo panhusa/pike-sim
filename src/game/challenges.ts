@@ -1,6 +1,7 @@
 import { HERON, OTTER } from "../sim/extras";
 import { huntableMaxCm } from "../sim/hunter";
-import { defaultParams } from "../sim/params";
+import { defaultParams, type PreyKind } from "../sim/params";
+import { stockOf, type WaterId } from "../sim/waters";
 
 /** Hunters stop coming for pike longer than this (cm). */
 const HUNTABLE_MAX_CM = huntableMaxCm(defaultParams);
@@ -26,6 +27,8 @@ export interface ChallengeDef {
   minPikeCm?: number;
   /** only up to this length (cm): the threat it needs no longer comes for bigger pike */
   maxPikeCm?: number;
+  /** only where this fish lives */
+  needs?: PreyKind;
   /** a stage trial: runs outside the rotation until done */
   trial?: boolean;
   /** progress increment for an event given the progress state (-Infinity resets progress to 0) */
@@ -40,6 +43,7 @@ const catchKind = (kind: string, n: number, bonus: number, minPikeCm?: number): 
   bonus,
   target: n,
   minPikeCm,
+  ...(kind === "frog" ? {} : { needs: kind as PreyKind }),
   step: (e) => (e.type === "catch" && e.kind === kind ? 1 : 0),
 });
 
@@ -81,8 +85,8 @@ export class Challenges {
   private readonly list: ChallengeDef[];
 
   /** Chill has the same goals now: hunters chase there too (they scare instead of bite). */
-  constructor(_opts: { chill?: boolean } = {}) {
-    this.list = CHALLENGES;
+  constructor(opts: { chill?: boolean; water?: WaterId } = {}) {
+    this.list = CHALLENGES.filter((c) => !c.needs || stockOf(opts.water ?? "lake", c.needs) > 0);
   }
 
   get current(): ChallengeDef {

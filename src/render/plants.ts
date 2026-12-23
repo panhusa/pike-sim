@@ -6,6 +6,7 @@ import type { GfxQuality } from "./gfxSettings";
 import { BIG } from "../sim/world";
 import { nearFade, plantFadeScale, plantFragment, plantFragmentPars, plantGlow, plantShrink, plantVertex, plantVertexPars } from "./shaders/plantFade.glsl";
 import { applyCaustics, applyWater } from "./water";
+import { STYLES } from "./waterStyle";
 
 export { nearFade };
 
@@ -216,14 +217,26 @@ const AIR_THIN_GRASS_M = 8;
  * `update` drops the instances lost in the water's absorption around the camera (see fogCullRadius).
  */
 export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dispose(): void; padSpots: Array<[number, number]> } {
-  const w = ctx.sim.world;
-  const counts = plantCounts(ctx.gfx.quality, w.reeds.length, w.weeds.length, w.big ? BIG.bladesPerBed : 1);
-  const perReed = w.reeds.length ? counts.reedBlades / w.reeds.length : 0;
+  const w = ctx.sim.world, style = STYLES[w.shape];
+  const stands = w.reeds.filter((r) => !r.mat); // the moss banks are scenery.ts's
+  const counts = plantCounts(ctx.gfx.quality, stands.length, w.weeds.length, w.big ? BIG.bladesPerBed : 1);
+  counts.lilyPads = Math.round(counts.lilyPads * style.lilies);
+  const perReed = stands.length ? counts.reedBlades / stands.length : 0;
   const perWeed = w.weeds.length ? counts.weedFronds / w.weeds.length : 0;
   const edge = (w.size / 2) * 0.99;
-  const outside = (x: number, z: number): boolean => (w.shape === "river" ? w.edgeDist(x, z) < 0.4 : Math.hypot(x, z) > edge);
+  const outside = (x: number, z: number): boolean => (w.round ? Math.hypot(x, z) > edge : w.edgeDist(x, z) < 0.4);
   const tmp = new THREE.Object3D();
   tmp.rotation.order = "YXZ";
+  const across = new THREE.Vector3(), tilt = new THREE.Quaternion();
+  /** Bends what `tmp` holds, `tall` m of it, the way the current goes; returns by how much (rad). `give`: 1 for soft weed. */
+  const bend = (tall: number, give: number): number => {
+    if (!w.flows) return 0;
+    const { x, y, z } = tmp.position, c = w.currentAt(x, y + tall * 0.6, z, false), v = Math.hypot(c.x, c.z);
+    if (v < 0.02) return 0;
+    const angle = Math.atan(v * 2.6) * give;
+    tmp.quaternion.premultiply(tilt.setFromAxisAngle(across.set(c.z / v, 0, -c.x / v), angle));
+    return angle;
+  };
   const col = new THREE.Color();
   const added: THREE.InstancedMesh[] = [];
   const geos: THREE.BufferGeometry[] = [];
@@ -253,7 +266,7 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   const dead = new THREE.Color(0x8c7a4a);
   // they grow in stools: a few leaves fan out from one root, the first the tallest
   const STOOL = 5;
-  for (const r of w.reeds) {
+  for (const r of stands) {
     let cx = 0, cz = 0, fan = 0;
     for (let i = 0; i < perReed; i++) {
       const first = i % STOOL === 0;
@@ -271,6 +284,7 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
       // the leaf bows over towards its own +z: turn that outwards
       tmp.position.set(x, bottom - 0.03, z);
       tmp.rotation.set(lean, Math.PI / 2 - out, 0);
+      bend(-bottom, 0.22);
       tmp.scale.set(0.45 + wide * 0.75, (-bottom + 0.3 + r.height * 0.25 + extra * 0.5) * tall, 1 + extra);
       tmp.updateMatrix();
       reeds.setMatrixAt(n, tmp.matrix);
@@ -287,8 +301,8 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   const weedMat = material("feather");
   const wr = ctx.rng(9102);
   const weeds = add(frondGeo, weedMat, counts.weedFronds);
-  const deep = new THREE.Color(0x2c6a3a);
-  const pale = new THREE.Color(0x6a9a40);
+  const deep = new THREE.Color(style.weed[0]);
+  const pale = new THREE.Color(style.weed[1]);
   n = 0;
   for (const wd of w.weeds) {
     for (let i = 0; i < perWeed; i++) {
@@ -296,9 +310,10 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
       const d = Math.sqrt(wr()) * wd.radius;
       const x = wd.x + Math.cos(a) * d;
       const z = wd.z + Math.sin(a) * d;
-      const h = wd.height * (0.6 + wr() * 0.7);
+      let h = wd.height * (0.6 + wr() * 0.7);
       tmp.position.set(x, w.bottomY(x, z) - 0.02, z);
       tmp.rotation.set((wr() - 0.5) * 0.25, wr() * Math.PI * 2, (wr() - 0.5) * 0.25);
+      h *= 1 + 0.7 * Math.sin(bend(h, 1)); // drawn out long where it streams
       tmp.scale.set(h * 0.9, h, h * 0.9);
       tmp.updateMatrix();
       weeds.setMatrixAt(n, tmp.matrix);
@@ -314,14 +329,14 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   const tuftGeo = models.tuft.near;
   const tuftMat = material("tuft");
   const gr = ctx.rng(9104);
-  const tufts = add(tuftGeo, tuftMat, tuftCount(ctx.gfx.quality, w.size * w.size * (w.shape === "river" ? 0.4 : 0.78)));
+  const roomM2 = w.basin ? w.basin.area * style.grass : w.size * w.size * (w.round ? 0.78 : 0.4);
+  const tufts = add(tuftGeo, tuftMat, tuftCount(ctx.gfx.quality, roomM2));
   const tuftDark = new THREE.Color(0x35602c);
   const tuftPale = new THREE.Color(0x8fa045);
   const tuftMax = tufts.count;
   n = 0;
   for (let k = 0; k < tuftMax * 2 && n < tuftMax; k++) {
-    const x = (gr() - 0.5) * w.size;
-    const z = (gr() - 0.5) * w.size;
+    const { x, z } = w.basin ? w.scatter({ range: (lo, hi) => lo + (hi - lo) * gr() }) : { x: (gr() - 0.5) * w.size, z: (gr() - 0.5) * w.size };
     const pick = gr();
     const yaw = gr() * Math.PI * 2;
     const size = gr();
@@ -333,6 +348,7 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
     const h = Math.min(depth * 0.5, 0.1 + 0.26 * size * size + 0.08 * drift);
     tmp.position.set(x, w.bottomY(x, z) - 0.01, z);
     tmp.rotation.set(0, yaw, 0);
+    bend(h, 0.7);
     tmp.scale.set(h * 0.8, h, h * 0.8);
     tmp.updateMatrix();
     tufts.setMatrixAt(n, tmp.matrix);
@@ -357,7 +373,7 @@ export function buildPlants(ctx: RenderCtx): { update(view: CullView): void; dis
   const lr = ctx.rng(9103);
   const pads = add(padGeo, padMat, counts.lilyPads);
   const stems = add(stemGeo, stemMat, counts.lilyPads);
-  const patches = [...w.reeds.map((r) => ({ x: r.x, z: r.z, radius: r.radius })), ...w.weeds.map((d) => ({ x: d.x, z: d.z, radius: d.radius }))];
+  const patches = [...stands.map((r) => ({ x: r.x, z: r.z, radius: r.radius })), ...w.weeds.map((d) => ({ x: d.x, z: d.z, radius: d.radius }))];
   const padGreen = new THREE.Color(0x3f6e2a);
   const padYellow = new THREE.Color(0x7d8a32);
   n = 0;

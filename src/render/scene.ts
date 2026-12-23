@@ -18,6 +18,7 @@ import { cullView } from "./cull";
 import { setOutlinesVisible } from "./outline";
 import { buildPost, pixelRatioFor, toneFor, type PostChain } from "./post";
 import { plantFadeScale } from "./shaders/plantFade.glsl";
+import { buildScenery } from "./scenery";
 import { buildShadows, shadowHalfM, sunShadows } from "./shadows";
 import { buildShafts, buildWater, createWaterUniforms } from "./water";
 
@@ -48,6 +49,7 @@ export class PikeScene {
   private water: ReturnType<typeof buildWater>;
   private terrain: ReturnType<typeof buildTerrain>;
   private plants: ReturnType<typeof buildPlants>;
+  private scenery: ReturnType<typeof buildScenery>;
   private shafts: ReturnType<typeof buildShafts>;
   private shadows: ReturnType<typeof buildShadows>;
   private shadowsOn = true;
@@ -74,7 +76,7 @@ export class PikeScene {
     sh.bias = -0.0004;
     sh.normalBias = 0.02;
     sh.intensity = 0.85;
-    this.ctx = { scene: this.scene, camera: this.camera, renderer: this.renderer, sim, gfx, uTime: { value: 0 }, water: createWaterUniforms(sim.world.maxDepth), rng: (salt) => seededRng(sim.seed * 2654435761 + salt) };
+    this.ctx = { scene: this.scene, camera: this.camera, renderer: this.renderer, sim, gfx, uTime: { value: 0 }, water: createWaterUniforms(sim.world.maxDepth, sim.world.shape), rng: (salt) => seededRng(sim.seed * 2654435761 + salt) };
     this.ctx.ground = groundUniforms();
     this.groundPaint = startGround(this.renderer, this.ctx.ground, gfx.quality);
     this.rig = new CameraRig(this.camera);
@@ -86,6 +88,7 @@ export class PikeScene {
     this.water = buildWater(this.ctx);
     this.terrain = buildTerrain(this.ctx);
     this.plants = buildPlants(this.ctx);
+    this.scenery = buildScenery(this.ctx);
     this.extras = buildExtras(this.ctx);
     this.above = buildAbove(this.ctx);
     this.shafts = buildShafts(this.ctx);
@@ -104,7 +107,7 @@ export class PikeScene {
   }
 
   private partList(): Part[] {
-    return [this.terrain, this.plants, this.water, this.fish, this.particles, this.extras, this.above, this.shafts, this.shadows];
+    return [this.terrain, this.plants, this.scenery, this.water, this.fish, this.particles, this.extras, this.above, this.shafts, this.shadows];
   }
 
   /** Tone curve and sun shadow map for the current settings. */
@@ -198,9 +201,11 @@ export class PikeScene {
     // Quality sets plant, stone/litter and particle density: rebuild them, freeing the old geometry and materials.
     this.terrain.dispose();
     this.plants.dispose();
+    this.scenery.dispose();
     this.particles.dispose();
     this.terrain = buildTerrain(this.ctx);
     this.plants = buildPlants(this.ctx);
+    this.scenery = buildScenery(this.ctx);
     this.particles = buildParticles(this.ctx);
     this.shafts.dispose();
     this.shafts = buildShafts(this.ctx);
@@ -330,6 +335,7 @@ export class PikeScene {
     this.fish.update(player, this.rig.hidesPlayer, view);
     this.terrain.update(view);
     this.plants.update(view);
+    this.scenery.update(view);
     // tiny fish: bring the near plane and the plant fade in with the camera, so a 1 cm larva is visible in its weed bed
     const near = Math.min(0.05, Math.max(0.003, this.rig.lastDist * 0.15));
     if (Math.abs(this.camera.near - near) > near * 0.1) {

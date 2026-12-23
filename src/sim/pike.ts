@@ -47,6 +47,10 @@ export interface PikeState {
   ai?: RivalMemory;
   /** Game only, a player crayfish: this burst is a tail flick, backwards. */
   flick?: boolean;
+  /** Seconds it has swum against a stone, a trunk or a wall and got nowhere. */
+  pressed?: number;
+  /** On its way past what it swam against: to the right (1), the left (-1) or over it (0), for `left` seconds at most. */
+  past?: { side: -1 | 0 | 1; left: number };
 }
 
 export function makePike(id: number, pos: Vec3, lengthCmStart: number, p: Params, sex: Sex = "female"): PikeState {

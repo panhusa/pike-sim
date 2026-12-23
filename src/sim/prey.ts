@@ -3,7 +3,7 @@ import { add, clamp, dist, len, norm, Rng, scale, sub, v3, type Vec3 } from "./m
 import type { Params, PreyKind } from "./params";
 import type { PikeState } from "./pike";
 import { preyDetectionRate } from "./sensing";
-import type { World } from "./world";
+import { reedShelterY, type World } from "./world";
 import { weightG } from "./biology";
 import { stepCrawler, type CrawlState } from "./crawlerLife";
 import { hugBottom, isBottomHugger, isCrawler } from "./euroSpecies";
@@ -63,6 +63,9 @@ export function spawnPrey(
   };
 }
 
+/** Share of its burst speed a fish can keep up for hours, holding its place in a river. */
+const SUSTAINED = 0.4;
+
 /** Centre of the nearest reed or weed patch within 25 m: where foraging and fleeing prey head. */
 export function nearestCover(pos: Vec3, world: World): Vec3 | null {
   let best: Vec3 | null = null;
@@ -71,7 +74,7 @@ export function nearestCover(pos: Vec3, world: World): Vec3 | null {
     const d = Math.hypot(pos.x - r.x, pos.z - r.z);
     if (d < bestD) {
       bestD = d;
-      best = v3(r.x, -r.height * 0.5, r.z);
+      best = v3(r.x, reedShelterY(r), r.z);
     }
   }
   for (const w of world.weeds) {
@@ -92,7 +95,7 @@ export function coverEdgePoint(pos: Vec3, world: World, rng: Rng): Vec3 | null {
     const d = Math.hypot(pos.x - r.x, pos.z - r.z);
     if (d < bestD) {
       bestD = d;
-      best = { x: r.x, z: r.z, radius: r.radius, y: () => -r.height * 0.5 };
+      best = { x: r.x, z: r.z, radius: r.radius, y: () => reedShelterY(r) };
     }
   }
   for (const w of world.weeds) {
@@ -124,6 +127,8 @@ export function stepPrey(
   noticeOf?: (pk: PikeState) => number,
   /** fish that eat crayfish and crabs (only those two look at it) */
   enemies: readonly PreyState[] = [],
+  /** share of the current that carries this fish (the smallest shelter from it) */
+  carried = 1,
 ): boolean {
   if (!f.alive) return false;
   const spec = p.prey[f.kind];
@@ -159,6 +164,8 @@ export function stepPrey(
 
   // --- steering ---
   let desire = v3();
+  /** what it swims against the current to stay where it is */
+  let hold: Vec3 | null = null;
   let speed = spec.cruiseBL * L * thermal;
   let response = 3;
 
@@ -175,6 +182,7 @@ export function stepPrey(
     response = 12;
   } else {
     f.fleeTime = 0;
+    const flow = world.flows && carried > 0 ? scale(world.currentAt(f.pos.x, f.pos.y, f.pos.z), carried) : null;
     // Boids within the school
     // Scalar accumulators (no per-mate allocation); same arithmetic as add/sub/scale.
     let sx = 0, sy = 0, sz = 0, ax = 0, ay = 0, az = 0, cx = 0, cy = 0, cz = 0;
@@ -201,6 +209,7 @@ export function stepPrey(
     const sep = v3(sx, sy, sz);
     if (n > 0) {
       ali = scale(ali, 1 / n);
+      if (flow) ali = add(ali, flow); // over the ground: half of what they swim only cancels the current
       coh = sub(scale(coh, 1 / n), f.pos);
       desire = add(desire, scale(norm(ali), spec.schooling.alignment * 0.8));
       desire = add(desire, scale(norm(coh), spec.schooling.cohesion * 0.5));
@@ -244,17 +253,24 @@ export function stepPrey(
       f.coverTarget = null;
     }
     // Hold the school inside the basin
-    if (world.shape === "river") {
+    if (!world.round) {
       const e = world.edgeDist(f.pos.x, f.pos.z);
       const hw = world.halfWidth(f.pos.x);
-      const keep = Math.min(4, hw * 0.5);
+      const keep = Math.min(4, hw * (world.basin ? 0.35 : 0.5));
       if (e < keep) {
         const d = world.inward(f.pos.x, f.pos.z);
         desire = add(desire, v3(d.x * (keep - e) * 0.5, 0, d.z * (keep - e) * 0.5));
       }
-      // rheotaxis: river fish face into the current and hold station
-      const c = world.currentAt(f.pos.x, f.pos.y, f.pos.z);
-      desire = add(desire, v3(-c.x * 1.5, 0, -c.z * 1.5));
+      if (flow) {
+        // rheotaxis: river fish face into the current and swim just as fast as it, so they hold station
+        const k = Math.min(1, (spec.burstBL * SUSTAINED * L * thermal) / Math.max(0.01, len(flow)));
+        hold = scale(flow, -k);
+        if (k < 1) {
+          // too strong for it: down to the bed and over to the bank, where the water is slower
+          const d = world.inward(f.pos.x, f.pos.z);
+          desire = add(desire, v3(-d.x * 3 * (1 - k), -2 * (1 - k), -d.z * 3 * (1 - k)));
+        }
+      }
     } else {
       const r = Math.hypot(f.pos.x, f.pos.z);
       const edge = world.size / 2 - 6;
@@ -268,7 +284,7 @@ export function stepPrey(
   if (clearance < 0.6 && !f.benthic) desire = norm(add(desire, v3(0, (0.6 - clearance) * 2, 0)));
   if (f.pos.y > -0.3) desire = norm(add(desire, v3(0, -1, 0)));
 
-  const targetVel = scale(desire, speed);
+  const targetVel = hold ? add(scale(desire, speed), hold) : scale(desire, speed);
   const k = Math.min(1, response * dt);
   f.vel = v3(f.vel.x + (targetVel.x - f.vel.x) * k, f.vel.y + (targetVel.y - f.vel.y) * k, f.vel.z + (targetVel.z - f.vel.z) * k);
   f.pos = add(f.pos, scale(f.vel, dt));

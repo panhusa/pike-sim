@@ -8,8 +8,8 @@ import type { Angler, Frog, Heron, Insect, InsectKind, LureState, Otter } from "
 import type { PreyKind } from "../sim/params";
 import type { SimEvent } from "../sim/simulation";
 
-/** Bump when the wire format changes (4: what crayfish and crabs are doing and where they face; 3: eel, ruffe, zander, burbot, asp, wels, crayfish and crab prey kinds; 2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
-export const PROTOCOL_VERSION = 4;
+/** Bump when the wire format changes, or what a guest must know to build the same water (5: seven more waters; 4: what crayfish and crabs are doing and where they face; 3: eel, ruffe, zander, burbot, asp, wels, crayfish and crab prey kinds; 2: bream/tench prey kinds, tyrant/heron/otter events and extras). */
+export const PROTOCOL_VERSION = 5;
 export const MAX_PLAYERS = 6;
 export const SNAPSHOT_HZ = 15;
 export const INPUT_HZ = 20;

@@ -5,6 +5,7 @@ import { startChoice } from "../src/ui/newLife";
 import { blurbOf, eatsText, huntedText, maxCmOf, rulerSteps, statsOf, titleStretch } from "../src/ui/speciesFacts";
 import page from "../src/ui/startMenu.ts?raw";
 import dialogs from "../src/ui/screens.ts?raw";
+import form from "../src/ui/newLife.ts?raw";
 import html from "../index.html?raw";
 
 const ids = Object.keys(SPECIES);
@@ -63,7 +64,7 @@ describe("start screen species facts", () => {
 describe("menu styles", () => {
   it("do not reuse class names the HUD already styles", () => {
     const hud = new Set([...html.slice(html.indexOf("<style>"), html.indexOf("</style>")).matchAll(/\.([a-z][\w-]*)/gi)].map((m) => m[1]!));
-    const menu = [...(page + dialogs).matchAll(/className: "([^"]+)"/g)].flatMap((m) => m[1]!.split(" "));
+    const menu = [...(page + dialogs + form).matchAll(/className: "([^"]+)"/g)].flatMap((m) => m[1]!.split(" "));
     expect(menu.length).toBeGreaterThan(10);
     expect(menu.filter((n) => hud.has(n))).toEqual([]);
   });

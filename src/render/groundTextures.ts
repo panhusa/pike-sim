@@ -129,13 +129,15 @@ const step = (lo: number, hi: number, v: number): number => {
   return t * t * (3 - 2 * t);
 };
 
-/** How much of each kind of ground lies at a spot (0..1; sand is what is left), and a slow drift of tone. */
-export function groundMix(x: number, z: number, depthM: number, slope: number): { gravel: number; silt: number; algae: number; tone: number } {
+const AS_IN_THE_LAKE = { gravel: 0, silt: 0, algae: 0 };
+
+/** How much of each kind of ground lies at a spot (0..1; sand is what is left), and a slow drift of tone. `more`: what this water has more of. */
+export function groundMix(x: number, z: number, depthM: number, slope: number, more = AS_IN_THE_LAKE): { gravel: number; silt: number; algae: number; tone: number } {
   const g = fbm(x * 0.16 + 21, z * 0.16 + 5), s = fbm(x * 0.12 + 3, z * 0.12 + 40), a = fbm(x * 0.27 + 47, z * 0.27 + 11);
   return {
-    gravel: step(0.46, 0.64, g + slope * 0.45 - step(4, 9, depthM) * 0.12),
-    silt: step(0.4, 0.62, s * 0.75 + step(1.5, 8, depthM) * 0.42 - slope * 0.5),
-    algae: step(0.48, 0.66, a) * (1 - step(3.5, 7.5, depthM)),
+    gravel: step(0.46, 0.64, g + slope * 0.45 - step(4, 9, depthM) * 0.12 + more.gravel),
+    silt: step(0.4, 0.62, s * 0.75 + step(1.5, 8, depthM) * 0.42 - slope * 0.5 + more.silt),
+    algae: step(0.48, 0.66, a + more.algae) * (1 - step(3.5, 7.5, depthM)),
     tone: fbm(x * 0.09 + 70, z * 0.09 + 80),
   };
 }

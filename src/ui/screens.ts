@@ -3,6 +3,7 @@ import { MILESTONE_TEXT, type MilestoneId } from "../sim/milestones";
 import { speciesOf } from "../species/profiles";
 import type { LifeSummary } from "../sim/lifecycle";
 import type { DeathMode } from "../sim/settings";
+import { WATERS, type WaterId } from "../sim/waters";
 import { button, h, mount, p } from "./dom";
 import { settingsRows, type SettingsPrefs } from "./settingsRows";
 
@@ -19,8 +20,8 @@ const TIPS = [
 ];
 
 /** Shown while a life's scene is built and its shaders compile (a second or two on a slow machine). */
-export function showLoading(root: HTMLElement): void {
-  mount(root, h("div", { className: "dialog loading" }, h("h1", { textContent: "Filling the lake…" }), p(TIPS[Math.floor(Math.random() * TIPS.length)]!)));
+export function showLoading(root: HTMLElement, water: WaterId): void {
+  mount(root, h("div", { className: "dialog loading" }, h("h1", { textContent: `Filling the ${WATERS[water].name.toLowerCase()}…` }), p(TIPS[Math.floor(Math.random() * TIPS.length)]!)));
 }
 
 function milestoneList(ids: MilestoneId[]): HTMLElement {
@@ -29,7 +30,7 @@ function milestoneList(ids: MilestoneId[]): HTMLElement {
 }
 
 export function showOnlineDeath(root: HTMLElement, cause: string, score: number, onRespawn: () => void, onLeave: () => void): void {
-  mount(root, dialog(h("h1", { textContent: "You died" }), p(cause), p(`Score this life: ${score.toLocaleString("en")}`), actions(button("Respawn", onRespawn, "main"), button("Leave the lake", onLeave))));
+  mount(root, dialog(h("h1", { textContent: "You died" }), p(cause), p(`Score this life: ${score.toLocaleString("en")}`), actions(button("Respawn", onRespawn, "main"), button("Leave the water", onLeave))));
 }
 
 export interface DeathHandlers {
@@ -63,8 +64,8 @@ export function showPause(root: HTMLElement, milestones: MilestoneId[], onResume
     root,
     dialog(
       h("h1", { textContent: online ? "Menu" : "Paused" }),
-      ...(online ? [p(`${online} The lake keeps going while this menu is open.`)] : []),
-      actions(button("Resume", onResume, "main"), button(online ? "Leave the lake" : "Save and return to menu", onMenu)),
+      ...(online ? [p(`${online} Life in the water goes on while this menu is open.`)] : []),
+      actions(button("Resume", onResume, "main"), button(online ? "Leave the water" : "Save and return to menu", onMenu)),
       h("h2", { textContent: "Settings" }),
       h("div", { className: "rows" }, ...settingsRows(prefs)),
       h("h2", { textContent: "Milestones" }),

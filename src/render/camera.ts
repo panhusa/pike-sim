@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { PikeState } from "../sim/pike";
+import type { Vec3 } from "../sim/math";
 import type { World } from "../sim/world";
 import { aboveBed, drawnBedY } from "./bedGrid";
 
@@ -42,6 +43,12 @@ const SPECS: Record<Exclude<CameraMode, "eye">, ModeSpec> = {
   side: { distBL: 2.2, minM: 0.45, tall: 0.75, elev: 0.08, angle: Math.PI / 2, yawFollow: 1.5, posFollow: 4, lead: 0.2, freeLook: false },
   cinematic: { distBL: 2.5, minM: 0.5, tall: 0.75, elev: 0.18, angle: 0, yawFollow: 0.8, posFollow: 2.5, lead: 0, freeLook: false },
 };
+
+/** Where else to look from when something hides the fish: turned aside and raised (rad), the smallest change first. */
+const LOOK_PAST: [number, number][] = [[0, 0], [0, 0.35], [0.45, 0.1], [-0.45, 0.1], [0, 0.75], [0.9, 0.2], [-0.9, 0.2], [0, 1.1], [1.6, 0.25], [-1.6, 0.25], [2.4, 0.3], [-2.4, 0.3]];
+
+/** The same on a phone, where the view should stay in line with the stick: over it rather than round it. */
+const LOOK_OVER = [...LOOK_PAST].sort((a, b) => Math.abs(a[0]) - Math.abs(b[0]));
 
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -105,6 +112,24 @@ export class CameraRig {
     return this.mode;
   }
 
+  /** Out of the stones, above the bed as drawn, below the surface and any moss, off the shore; closer to all of them with a tiny fish. */
+  private keepInside(world: World, room: number): void {
+    const { pos } = this;
+    for (let k = 0; k < (world.solids.length ? 3 : 1); k++) {
+      if (world.solids.length) world.keepOut(pos, 0.09 * room);
+      pos.y = Math.min(this.ceil, Math.max(drawnBedY(world, pos.x, pos.z) + 0.15 * room, pos.y));
+      world.clampXZ(pos, world.basin ? 0.7 : 1);
+    }
+    const roof = pos.y < 0 ? world.roofAt(pos.x, pos.z) : 0;
+    if (roof > 0) pos.y = Math.min(pos.y, -roof - 0.1 * room);
+  }
+
+  /** Sets `want` to the spot `dist` from the fish in that direction. */
+  private stand(p: Vec3, heading: number, elev: number, dist: number): void {
+    const e = Math.min(1.35, elev);
+    this.want.set(p.x + Math.cos(heading) * Math.cos(e) * dist, p.y + Math.sin(e) * dist, p.z + Math.sin(heading) * Math.cos(e) * dist);
+  }
+
   update(player: PikeState, look: { yaw: number; pitch: number }, world: World, dt: number): void {
     const L = player.lengthCm / 100;
     const p = { x: player.pos.x, y: aboveBed(world, player.pos, L * 0.06), z: player.pos.z }; // where it is drawn
@@ -152,27 +177,37 @@ export class CameraRig {
     const angle = (held ? 0 : s.angle) + this.orbit + (this.mode === "cinematic" ? this.cineAngle : 0);
     const heading = this.camYaw + Math.PI + angle; // direction from fish to camera
     const pitchLook = s.freeLook ? Math.max(-0.9, Math.min(0.9, look.pitch * 0.8 + player.pitch * 0.4)) : 0;
-    const elev = (held?.elev ?? s.elev) - pitchLook;
-    const bob = this.mode === "cinematic" ? 0.12 * Math.sin(this.cineAngle * 1.7) : 0;
-    this.want.set(
-      p.x + Math.cos(heading) * Math.cos(elev + bob) * dist,
-      p.y + Math.sin(elev + bob) * dist,
-      p.z + Math.sin(heading) * Math.cos(elev + bob) * dist,
-    );
+    const elev = (held?.elev ?? s.elev) - pitchLook + (this.mode === "cinematic" ? 0.12 * Math.sin(this.cineAngle * 1.7) : 0);
+    const room = Math.max(0.2, small);
+    this.stand(p, heading, elev, dist);
+    if (world.solids.length) {
+      // a stone or a wall in the way: look over it or past it, and come closer if neither helps
+      let best = 0, at = [0, 0, 1];
+      for (const [turn, lift] of held ? LOOK_OVER : LOOK_PAST) {
+        this.stand(p, heading + turn, elev + lift, dist);
+        // in shallow water the view from above ends at the surface
+        this.want.y = Math.min(p.y < 0 ? -0.12 * room : Infinity, Math.max(this.want.y, drawnBedY(world, this.want.x, this.want.z) + 0.15 * room));
+        const free = world.freeSight(p, this.want, 0.12 * room), good = free * Math.min(1, Math.hypot(this.want.x - p.x, this.want.y - p.y, this.want.z - p.z) / dist);
+        if (good > best + 0.1) [best, at] = [good, [turn, lift, free]];
+        if (best > 0.9) break;
+      }
+      this.stand(p, heading + at[0]!, elev + at[1]!, dist * Math.max(0.4, at[2]! < 1 ? at[2]! * 0.92 : 1));
+    }
     if (!this.init) {
       this.pos.copy(this.want);
       this.target.set(p.x, p.y, p.z);
       this.init = true;
     }
     this.pos.lerp(this.want, 1 - Math.exp(-s.posFollow * dt));
-    // keep the camera in the water column and inside the shore, with less room to spare for a tiny fish: it lives next to both
-    const room = Math.max(0.2, small);
-    const bottom = drawnBedY(world, this.pos.x, this.pos.z) + 0.15 * room;
     // out of the water during a leap the camera may follow it up; back under as soon as it splashes in
     const ceilWant = player.pos.y > -0.05 * room ? 2.5 : -0.12 * room;
     this.ceil += (ceilWant - this.ceil) * (1 - Math.exp(-(ceilWant > this.ceil ? 6 : 14) * dt));
-    this.pos.y = Math.min(this.ceil, Math.max(bottom, this.pos.y));
-    world.clampXZ(this.pos, 1);
+    this.keepInside(world, room);
+    // wedged between stones: in towards the fish until it is clear
+    for (let k = 0; k < 6 && world.solids.length && world.inSolid(this.pos); k++) {
+      this.pos.lerp(this.last, 0.25);
+      this.keepInside(world, room);
+    }
     this.cam.position.copy(this.pos);
     // look ahead of the head in the swimming direction, smoothed: on turns the fish slides off-centre
     const lead = held ? PHONE_LEAD * L : s.lead * L * Math.min(1.5, 0.4 + player.speed / Math.max(L, 0.05) / 4);

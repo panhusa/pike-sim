@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { RenderCtx } from "./ctx";
+import { buildAngler } from "./angler";
 import { HERON } from "../sim/extras";
 import { applyWater } from "./water";
 
@@ -13,7 +14,7 @@ const BUG_SCALE = 2.4;
 
 /**
  * Game extras drawn from `sim.extras`: insects (bodies, flapping wings, rings on the surface film),
- * the fisherman's boat with an angler and rod, the wobbler lure and its line, the heron (shadow,
+ * the angler in a boat or on the bank (angler.ts), the wobbler lure and its line, the heron (shadow,
  * legs and beak, stab splash) and the otter (sleek body, paddling legs, tail, bubble trail).
  */
 export function buildExtras(ctx: RenderCtx): { update(timeS: number): void; dispose(): void } {
@@ -62,43 +63,7 @@ export function buildExtras(ctx: RenderCtx): { update(timeS: number): void; disp
   frogRings.frustumCulled = false;
   group.add(frogRings);
 
-  // ---- boat: an extruded rowing-boat outline, open on top, with an angler and a rod ----
-  const boat = new THREE.Group();
-  const outline = new THREE.Shape();
-  outline.moveTo(-1.7, -0.55);
-  outline.lineTo(0.9, -0.62);
-  outline.quadraticCurveTo(1.7, -0.4, 1.95, 0);
-  outline.quadraticCurveTo(1.7, 0.4, 0.9, 0.62);
-  outline.lineTo(-1.7, 0.55);
-  outline.lineTo(-1.7, -0.55);
-  const hullGeo = own(new THREE.ExtrudeGeometry(outline, { depth: 0.5, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.12, bevelSegments: 3, curveSegments: 10 }));
-  hullGeo.rotateX(-Math.PI / 2); // outline in x/z, extruded upward
-  const hullMat = own(new THREE.MeshStandardMaterial({ color: 0x2f4a3a, roughness: 0.8 }));
-  applyWater(hullMat, ctx);
-  const hull = new THREE.Mesh(hullGeo, hullMat);
-  hull.position.y = -0.22;
-  const keelGeo = own(new THREE.BoxGeometry(3.4, 0.08, 0.06));
-  const keel = new THREE.Mesh(keelGeo, hullMat);
-  keel.position.y = -0.3;
-  const personMat = own(new THREE.MeshStandardMaterial({ color: 0x6b5a3a, roughness: 0.9 }));
-  applyWater(personMat, ctx);
-  const torsoGeo = own(new THREE.CylinderGeometry(0.2, 0.26, 0.75, 10));
-  const torso = new THREE.Mesh(torsoGeo, personMat);
-  torso.position.set(-0.9, 0.62, 0);
-  const headGeo = own(new THREE.SphereGeometry(0.14, 12, 10));
-  const skinMat = own(new THREE.MeshStandardMaterial({ color: 0xc89a78, roughness: 0.7 }));
-  applyWater(skinMat, ctx);
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.set(-0.9, 1.12, 0);
-  const hatGeo = own(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 14));
-  const hat = new THREE.Mesh(hatGeo, personMat);
-  hat.position.set(-0.9, 1.24, 0);
-  boat.add(hull, keel, torso, head, hat);
-  const rodGeo = own(new THREE.CylinderGeometry(0.006, 0.015, 2.4, 6));
-  rodGeo.translate(0, 1.2, 0);
-  const rodMat = own(new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.4 }));
-  const rod = new THREE.Mesh(rodGeo, rodMat);
-  group.add(boat, rod);
+  const angler = own(buildAngler(ctx, group));
 
   // ---- lure: a jointless wobbler with a lip and two trebles ----
   const lure = new THREE.Group();
@@ -385,28 +350,16 @@ export function buildExtras(ctx: RenderCtx): { update(timeS: number): void; disp
       updateHeron(timeS);
       updateOtter(timeS);
 
-      // boat, rod, lure, line
+      // angler, lure, line
       const a = ctx.sim.arcade ? ex.angler : null;
-      boat.visible = rod.visible = !!a;
+      angler.show(!!a);
       lure.visible = line.visible = !!a && a.lure.state !== "gone";
       if (!a) return;
-      boat.position.set(a.boat.x, Math.sin(timeS * 1.3) * 0.03, a.boat.z);
-      boat.rotation.set(Math.sin(timeS * 0.9) * 0.025, -a.boatYaw, Math.sin(timeS * 1.1) * 0.02);
-      const L = a.lure;
-      // rod: from the angler's hands toward the lure, bending up when a fish pulls
-      const hx = a.boat.x - Math.cos(a.boatYaw) * 0.9;
-      const hz = a.boat.z - Math.sin(a.boatYaw) * 0.9;
-      const toLure = Math.atan2(L.pos.z - hz, L.pos.x - hx);
-      const bend = L.state === "hooked" ? 0.35 + Math.sin(timeS * 9) * 0.08 : 0.9;
-      rod.position.set(hx, 0.75, hz);
-      e.set(0, -toLure, -bend, "YXZ");
-      rod.quaternion.setFromEuler(e);
-      rod.rotateZ(-Math.PI / 2 + bend * 2 - bend); // lay the rod out toward the lure
-      tip.set(0, 2.4, 0).applyQuaternion(rod.quaternion).add(rod.position);
+      const tip = angler.update(a, timeS), L = a.lure;
       if (!lure.visible) return;
       // lure pose: along its swimming direction, rolling as it wobbles
       lure.position.set(L.pos.x, L.pos.y, L.pos.z);
-      const dir = Math.hypot(L.vel.x, L.vel.z) > 0.05 ? Math.atan2(-L.vel.z, -L.vel.x) : toLure;
+      const dir = Math.hypot(L.vel.x, L.vel.z) > 0.05 ? Math.atan2(-L.vel.z, -L.vel.x) : Math.atan2(L.pos.z - tip.z, L.pos.x - tip.x);
       lure.rotation.set(Math.sin(timeS * 14) * 0.5, -dir, 0, "YXZ");
       lure.rotateY(Math.PI); // nose first toward the boat
       // line: rod tip down to the water entry, then straight-ish to the lure with a little sag
