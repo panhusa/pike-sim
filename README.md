@@ -29,7 +29,7 @@ are generated in code. There are no image or model files.
   You carry a yolk sac until 2.5 cm. Until 22 cm every catch grows you straight away, and schools of baby fish your
   size stay close by, so the first stages fly past (about 3 to 5 minutes to 22 cm at Normal).
 - Grow through Larva, Fry, Fingerling, Juvenile, Fry-hunter, Jack, Hunter, Predator, Lake tyrant and Legend.
-  A Legend (100 cm) grows ever more slowly and stops at 140 cm, about the biggest pike ever recorded.
+  A Legend (100 cm) grows ever more slowly, with no ceiling: a giant keeps growing past 140 cm (the record pike is about 140 cm), just slower and slower.
 - Pick the **growth** speed: Normal, Fast (x3) or Very fast (x8). When hosting, your choices apply to everyone.
 - Fish near you get a ring. **Green** = in reach, strike now. **Amber** = edible, get closer. **Grey** = too big.
 - Quick catches build a combo (up to x5). Goals at the top pay bonuses; growing unlocks new stages.

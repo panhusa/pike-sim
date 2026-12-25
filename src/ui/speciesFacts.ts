@@ -2,7 +2,7 @@
 import { ANATOMY } from "../render/fishModel";
 import type { FishSpecies } from "../render/shaders/fishSkin.glsl";
 import { isCrawler } from "../sim/euroSpecies";
-import { GAME_MAX_CM } from "../sim/nursery";
+import { RECORD_PIKE_CM } from "../sim/nursery";
 import { defaultParams, type PreyKind } from "../sim/params";
 import { SPECIES, speciesOf, type SpeciesProfile } from "../species/profiles";
 
@@ -25,10 +25,10 @@ const BLURB: Record<string, string> = {
 };
 export const blurbOf = (id: string): string => BLURB[id] ?? "";
 
-/** The longest this species gets in the game, cm. */
+/** The scale of the start-screen ruler, cm: a prey species' adult length, or the record pike (a reference only, pike growth has no ceiling). */
 export function maxCmOf(id: string): number {
   const base = speciesOf(id).base;
-  return base ? defaultParams.prey[base].maxLengthCm : GAME_MAX_CM;
+  return base ? defaultParams.prey[base].maxLengthCm : RECORD_PIKE_CM;
 }
 
 export type StatName = "Speed" | "Burst" | "Turning" | "Eyesight";

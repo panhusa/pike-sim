@@ -68,6 +68,11 @@ const PHONE_FOLLOW = 4;
 /** Look-at point ahead of the fish on a phone, body lengths: it stays between the texts above and the buttons below at any speed. */
 const PHONE_LEAD = 0.4;
 
+/** From this length (m) on the camera backs off more slowly than the fish grows: the water is clear for metres, not for body lengths. */
+const GIANT_M = 1.4;
+/** The length (m) the picture is composed for: the fish's own, and for a giant less, so it fills the screen instead of melting into the haze. */
+const framed = (L: number): number => (L <= GIANT_M ? L : Math.max(GIANT_M * Math.sqrt(L / GIANT_M), L * 0.4));
+
 /** Multi-mode camera: chase (lagging, so the fish moves in frame), close, wide, side, cinematic orbit, pike's eye. */
 export class CameraRig {
   mode: CameraMode = "chase";
@@ -148,6 +153,7 @@ export class CameraRig {
       return;
     }
 
+    const F = framed(L), keepUp = L / F; // a giant swims faster in metres and has less room in the picture
     const s = SPECS[this.mode], held = this.phone ? PHONE[this.mode] : undefined;
     // a crayfish flicking backwards takes the camera along, or it would slip out of the picture
     if (this.init && (player.flick || held)) {
@@ -172,7 +178,7 @@ export class CameraRig {
     // the metre floor shrinks for tiny fish (a 1 cm larva would vanish at 0.6 m); unchanged from 22 cm up
     const small = Math.min(1, L / 0.22);
     const floor = s.minM * Math.max(0.05, small);
-    const dist = Math.max(floor * near, s.distBL * L) * this.zoom * near * (held ? (portrait ? held.upright : held.sideways) : 1) * (1 + 0.25 * this.burstPull);
+    const dist = Math.max(floor * near, s.distBL * F) * this.zoom * near * (held ? (portrait ? held.upright : held.sideways) : 1) * (1 + 0.25 * this.burstPull);
     this.lastDist = dist;
     const angle = (held ? 0 : s.angle) + this.orbit + (this.mode === "cinematic" ? this.cineAngle : 0);
     const heading = this.camYaw + Math.PI + angle; // direction from fish to camera
@@ -198,7 +204,7 @@ export class CameraRig {
       this.target.set(p.x, p.y, p.z);
       this.init = true;
     }
-    this.pos.lerp(this.want, 1 - Math.exp(-s.posFollow * dt));
+    this.pos.lerp(this.want, 1 - Math.exp(-s.posFollow * keepUp * dt));
     // out of the water during a leap the camera may follow it up; back under as soon as it splashes in
     const ceilWant = player.pos.y > -0.05 * room ? 2.5 : -0.12 * room;
     this.ceil += (ceilWant - this.ceil) * (1 - Math.exp(-(ceilWant > this.ceil ? 6 : 14) * dt));
@@ -210,11 +216,11 @@ export class CameraRig {
     }
     this.cam.position.copy(this.pos);
     // look ahead of the head in the swimming direction, smoothed: on turns the fish slides off-centre
-    const lead = held ? PHONE_LEAD * L : s.lead * L * Math.min(1.5, 0.4 + player.speed / Math.max(L, 0.05) / 4);
+    const lead = held ? PHONE_LEAD * F : s.lead * F * Math.min(1.5, 0.4 + player.speed / Math.max(L, 0.05) / 4);
     // aim along the body's pitch too, so a dive or climb stays in the middle of the frame
     const cp = Math.cos(player.pitch);
     this.lookAt.set(p.x + fx * cp * lead, p.y + Math.sin(player.pitch) * lead, p.z + fz * cp * lead);
-    this.target.lerp(this.lookAt, 1 - Math.exp(-4 * dt));
+    this.target.lerp(this.lookAt, 1 - Math.exp(-4 * keepUp * dt));
     this.cam.lookAt(this.target);
   }
 }

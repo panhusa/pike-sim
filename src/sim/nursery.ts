@@ -40,23 +40,24 @@ export function nurseryGrow(pk: PikeState, preyCm: number, growthMul: number, p:
 /** Game only: length gain per catch above the nursery, as a fraction of length at Growth x1 (before prey-size and taper). */
 export const ARCADE_GAIN = 0.012;
 
-/** Length gain fraction for one catch of a game pike past the nursery; tapers above 50 cm. */
+/** Length gain fraction for one catch of a game pike past the nursery; tapers above 50 cm and again above LEGEND_CM. */
 export function arcadeGain(pikeCm: number, preyCm: number, growthMul = 1): number {
   const rel = clamp(preyCm / (0.4 * pikeCm), 0.4, 1.5);
   return ARCADE_GAIN * Math.max(1, growthMul) * rel * Math.min(1, 50 / pikeCm) * legendTaper(pikeCm);
 }
 
-/** Game growth stops here (cm): about the biggest pike ever recorded. */
-export const GAME_MAX_CM = 140;
-/** Length (cm) from which growth slows toward GAME_MAX_CM: the Legend stage. */
+/** About the biggest pike ever recorded (cm). A reference for the start screen only: game growth has no ceiling. */
+export const RECORD_PIKE_CM = 140;
+/** Length (cm) from which growth slows with size: the Legend stage. */
 export const LEGEND_CM = 100;
 
 /**
- * Share of the arcade length gain left: 1 up to LEGEND_CM, then falling linearly to 0 at GAME_MAX_CM.
- * Without it a Legend kept adding ~0.7 cm a catch for ever (life-bot: 155 cm after 40 min at Growth x1).
+ * Share of the arcade length gain left: 1 up to LEGEND_CM, then LEGEND_CM / length (0.71 at 140 cm, 0.5 at 200,
+ * 0.33 at 300). Growth slows with size but never stops, so a giant still grows. (Before, it fell linearly to 0 at
+ * 140 cm, which stopped the pike there; life-bot: a Legend kept adding ~0.7 cm a catch for ever at 155 cm.)
  */
 export function legendTaper(pikeCm: number): number {
-  return clamp((GAME_MAX_CM - pikeCm) / (GAME_MAX_CM - LEGEND_CM), 0, 1);
+  return pikeCm > LEGEND_CM ? LEGEND_CM / pikeCm : 1;
 }
 
 /** Game growth from one catch: nursery rules under NURSERY_END_CM, else a length gain on top of the stomach model. */

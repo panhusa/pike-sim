@@ -301,7 +301,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 function parsePikeSnap(v: unknown): PikeSnap | null {
   if (!isObj(v)) return null;
   const f = (k: string, lo = -1e6, hi = 1e6) => num(v[k], lo, hi);
-  const vals = [f("id", 0, 1e9), f("x"), f("y"), f("z"), f("yaw"), f("pitch"), f("speed"), f("len", 0, 500), f("weight", 0, 1e6), f("health", 0, 1), f("energy", 0, 1e3), f("stomach", 0, 1e6), f("age", 0, 1e6), f("burst", 0, 100)];
+  const vals = [f("id", 0, 1e9), f("x"), f("y"), f("z"), f("yaw"), f("pitch"), f("speed"), f("len", 0, 6000), f("weight", 0, 1e9), f("health", 0, 1), f("energy", 0, 1e3), f("stomach", 0, 1e9), f("age", 0, 1e6), f("burst", 0, 100)];
   if (vals.some((x) => x === null)) return null;
   const [id, x, y, z, yaw, pitch, speed, len, weight, health, energy, stomach, age, burst] = vals as number[];
   return { id: id!, x: x!, y: y!, z: z!, yaw: yaw!, pitch: pitch!, speed: speed!, len: len!, weight: weight!, alive: v.alive === true, health: health!, energy: energy!, stomach: stomach!, age: age!, burst: burst!, sex: v.sex === "male" ? "male" : "female", human: v.human === true };
