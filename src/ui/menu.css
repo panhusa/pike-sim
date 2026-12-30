@@ -95,7 +95,7 @@
 #overlay .stats dd { margin: 0; height: 6px; background: rgba(240, 241, 222, .18); }
 #overlay .stats i { display: block; height: 100%; background: var(--bone); transition: width .35s; }
 
-#overlay .stage { grid-area: stage; display: grid; grid-template: 1fr auto / auto 1fr auto; align-items: center; min-height: 0; }
+#overlay .stage { grid-area: stage; display: grid; grid-template: 1fr auto auto / auto 1fr auto; align-items: center; min-height: 0; }
 #overlay .tank { align-self: stretch; }
 #overlay button.arrow { min-width: 44px; padding: 0 0 5px; font-size: 40px; line-height: 1; font-weight: 300; background: none; }
 #overlay button.arrow:hover { background: rgba(240, 241, 222, .16); }
@@ -119,6 +119,35 @@
 #overlay .change canvas { flex: none; width: 74px; border-radius: 2px; }
 #overlay .go button.change u { color: var(--spot); text-underline-offset: 3px; }
 #overlay .go .how { margin: 0; font-size: 14px; }
+
+/* "Start as": the animal drawn at each stage's size, and what that stage is like */
+#overlay .start-as { grid-column: 2; display: grid; grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "label about" "row about"; gap: 4px 12px; margin-bottom: 14px; pointer-events: auto; }
+#overlay .start-as-label { grid-area: label; }
+#overlay .stages { grid-area: row; }
+#overlay .stage-about { grid-area: about; }
+#overlay .start-as-label { align-self: end; font-size: 13px; color: var(--bone); text-shadow: 0 1px 6px rgba(7, 25, 26, .9); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
+#overlay .stages { display: flex; gap: 2px; }
+#overlay button.stage-pick { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; min-height: 0; height: 72px; padding: 4px 2px 5px; border-radius: 4px; background: rgba(7, 25, 26, .35); color: var(--mist); font: 12px/1.1 system-ui, sans-serif; }
+#overlay button.stage-pick:hover { background: rgba(240, 241, 222, .14); color: var(--bone); }
+#overlay button.stage-pick[aria-checked=true] { color: var(--spot); background: rgba(7, 25, 26, .7); box-shadow: inset 0 -3px 0 var(--spot); }
+#overlay .stage-pick .fig { flex: 1; display: flex; align-items: center; }
+#overlay .stage-pick i { display: block; background: currentColor; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; transition: transform .2s; }
+#overlay .stage-pick:hover i, #overlay .stage-pick:focus-visible i { transform: scale(1.15); }
+#overlay .stage-pick span:not(.fig) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-weight: 600; }
+#overlay .stage-pick small { font-size: 11px; opacity: .85; font-variant-numeric: tabular-nums; }
+#overlay .stage-about { min-height: 5.6em; padding: 8px 10px; border-left: 3px solid var(--spot); background: rgba(7, 25, 26, .5); font-size: 13px; transition: border-color .15s; }
+#overlay .stage-about.preview { border-left-color: var(--bone); }
+#overlay .stage-head { display: flex; align-items: center; gap: 10px; color: var(--bone); font-size: 14px; }
+#overlay .stage-head .hard { margin-left: auto; color: var(--mist); }
+#overlay .meter { display: inline-flex; gap: 2px; }
+#overlay .meter i { width: 7px; height: 7px; border-radius: 50%; background: rgba(240, 241, 222, .2); }
+#overlay .meter i.on { background: var(--rudd); }
+#overlay p.stage-note { margin: 3px 0; color: var(--bone); font-size: 13px; }
+#overlay .stage-about ul { margin: 2px 0 0; padding-left: 16px; font-size: 13px; }
+/* the start length on the measuring board, from the nose */
+#overlay .startmark { position: absolute; right: 0; bottom: 0; height: 100%; background: rgba(240, 138, 104, .45); border-left: 2px solid #8a2f17; transition: width .3s; pointer-events: none; }
+#overlay .ruler .startmark b { position: absolute; top: auto; right: auto; bottom: calc(100% + 4px); left: 0; transform: translateX(-50%); white-space: nowrap; padding: 1px 6px; border-radius: 3px; background: rgba(7, 25, 26, .75); color: var(--bone); font: 700 12px/1.3 "Anybody", system-ui, sans-serif; }
+#overlay .ruler .startmark:not(.wide) b { transform: translateX(-100%); }
 
 #overlay .strip { grid-area: strip; display: flex; align-items: stretch; gap: 2px; margin: 0 calc(-1 * clamp(16px, 3.6vw, 56px)); padding: 0 clamp(16px, 3.6vw, 56px) 14px; overflow-x: auto; scrollbar-width: none; pointer-events: auto; }
 #overlay .strip::-webkit-scrollbar { display: none; }
@@ -152,7 +181,8 @@
 
 /* short windows: say less rather than run into the buttons */
 @media (max-height: 700px) and (min-width: 861px) {
-  #overlay .kind { display: none; }
+  #overlay .kind, #overlay p.stage-note { display: none; }
+  #overlay .stage-about { min-height: 0; }
   #overlay .title { font-size: clamp(56px, 7.6vw, 104px); }
 }
 @media (max-height: 620px) and (min-width: 861px) {
@@ -177,6 +207,9 @@
   #overlay .kind { max-width: none; }
   #overlay .shade { background: linear-gradient(180deg, rgba(var(--shade), .75), transparent 45%), linear-gradient(0deg, rgba(var(--shade), .95), rgba(var(--shade), .6) 28%, transparent 48%); }
   #overlay .stage { margin-inline: -10px; }
+  #overlay .start-as { grid-column: 1 / -1; grid-template: auto auto auto / minmax(0, 1fr); grid-template-areas: "label" "row" "about"; margin: 4px 10px 6px; }
+  #overlay .stage-about { min-height: 0; }
+  #overlay p.stage-note { display: none; }
   #overlay .go .actions { margin-top: 4px; }
   #overlay .go .actions button { flex: 1 1 auto; }
 }
@@ -188,7 +221,8 @@
   #overlay .start { min-height: 330px; grid-template: auto auto 1fr auto / minmax(260px, 38vw) minmax(0, 1fr); grid-template-areas: "bar bar" "who stage" "go stage" "strip strip"; }
   #overlay .topbar { padding: 2px 0; }
   #overlay .title { font-size: clamp(36px, 7vw, 60px); }
-  #overlay .stats, #overlay .kind, #overlay .go .how { display: none; }
+  #overlay .stats, #overlay .kind, #overlay .go .how, #overlay .stage-about, #overlay .start-as-label { display: none; }
+  #overlay button.stage-pick { height: 50px; }
   #overlay .blurb { margin: 2px 0; font-size: 15px; }
   #overlay .go { padding-bottom: 4px; }
   #overlay .go .actions { margin: 4px 0; }

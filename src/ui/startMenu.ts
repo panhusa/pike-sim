@@ -10,6 +10,8 @@ import { button, h, mount, p } from "./dom";
 import { growthSelect, newLifeForm, slotName, startChoice, startSelect, waterPicker, type NewLifeConfig } from "./newLife";
 import { settingsRows, type SettingsPrefs } from "./settingsRows";
 import { silhouetteOf } from "./silhouette";
+import { stageCmText, stageFor, type StageFacts } from "./stageFacts";
+import { stagePicker } from "./stagePicker";
 import { isFilled, type FilledSlot, type SlotSummary } from "./slots";
 import { blurbOf, eatsText, huntedText, maxCmOf, rulerSteps, statsOf, titleStretch } from "./speciesFacts";
 import { chartCanvas, drawChart, waterAt } from "./waterChart";
@@ -121,7 +123,7 @@ function friends(o: OnlineHandlers, seed: number): { els: HTMLElement[]; draw():
 }
 
 /** Ticks of the measuring board: 0 at the nose, on the right, like a real one with the fish pushed against the stop. */
-function drawRuler(el: HTMLElement, id: string): void {
+function drawRuler(el: HTMLElement, id: string, mark: HTMLElement): void {
   const max = maxCmOf(id);
   const { major, minor } = rulerSteps(max);
   const width = el.clientWidth || 600;
@@ -136,7 +138,7 @@ function drawRuler(el: HTMLElement, id: string): void {
   }
   const end = h("i", { className: "major end" }, h("b", { textContent: `${max} cm` }));
   end.style.right = "100%";
-  el.replaceChildren(...ticks, end);
+  el.replaceChildren(mark, ...ticks, end);
   el.setAttribute("aria-label", `Grows to ${max} cm`);
 }
 
@@ -199,6 +201,21 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
   const stage = h("div", { className: "stage" }, button("‹", () => step(-1), "arrow"), h("div", { className: "tank" }), button("›", () => step(1), "arrow"), ruler);
   stage.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-label", i ? "Next animal" : "Previous animal"));
 
+  // the length you start at, burnt into the board from the nose
+  const mark = h("span", { className: "startmark" }, h("b"));
+  const showMark = (s: StageFacts): void => {
+    mark.style.width = `${Math.max(0.4, s.share * 100)}%`;
+    mark.firstElementChild!.textContent = `You start: ${stageCmText(s.cm)}`;
+    mark.classList.toggle("wide", s.share > 0.3);
+  };
+  const markChosen = (): void => showMark(stageFor(current, form.start()));
+  const stages = stagePicker(
+    (v) => form.setStart(v),
+    (s) => (s ? showMark(s) : markChosen()),
+  );
+
+  stage.append(stages.el);
+
   // --- go ---
   const goNew = button("Start a new life", () => {
     const c = form.read(current);
@@ -226,6 +243,8 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
   };
   form.onChange(() => {
     chosen = true;
+    stages.show(current, form.start());
+    markChosen();
     showSummary();
     drawPlan();
     showWater();
@@ -273,7 +292,7 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
   };
   const layout = (): void => {
     fitTitle();
-    drawRuler(ruler, current);
+    drawRuler(ruler, current, mark);
     const r = stage.querySelector(".tank")!.getBoundingClientRect();
     scene?.setStage({ left: r.left + 8, right: r.right - 8, y: r.top + r.height * 0.56 });
   };
@@ -295,7 +314,9 @@ export function showStart(root: HTMLElement, slots: SlotSummary[], storageAvaila
     );
     showSummary();
     ruler.dataset.body = sp.locomotion === "walker" ? (id === "mittenCrab" ? "crab" : "crayfish") : "fish";
-    drawRuler(ruler, id);
+    drawRuler(ruler, id, mark);
+    stages.show(id, form.start());
+    markChosen();
     cards.forEach((c, i) => {
       const on = ids[i] === id;
       c.setAttribute("aria-checked", String(on));
