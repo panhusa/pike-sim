@@ -106,6 +106,10 @@ export interface NewLifeForm {
   seed(): number;
   /** draws the water charts (when the form comes into view) */
   draw(): void;
+  /** the "Start as" value (see startChoice) */
+  start(): string;
+  /** choose a "Start as" value, as if picked in the form */
+  setStart(value: string): void;
 }
 
 export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLifeForm {
@@ -179,5 +183,11 @@ export function newLifeForm(slots: SlotSummary[], defaultSeed?: number): NewLife
     water: water.value,
     seed: seedNo,
     draw: water.draw,
+    start: () => start.value,
+    setStart(value) {
+      if (start.value === value) return;
+      start.value = value;
+      start.dispatchEvent(new Event("change", { bubbles: true }));
+    },
   };
 }

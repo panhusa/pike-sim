@@ -69,3 +69,35 @@ describe("menu styles", () => {
     expect(menu.filter((n) => hud.has(n))).toEqual([]);
   });
 });
+
+describe("start screen stages", () => {
+  it("every species has the larva first, then larger starts, each with a story of its own", async () => {
+    const { stagesFor } = await import("../src/ui/stageFacts");
+    for (const id of ids) {
+      const all = stagesFor(id);
+      expect(all[0]!.value, id).toBe("egg");
+      expect(all[0]!.cm, id).toBeCloseTo(1.2);
+      expect(all.length, id).toBeGreaterThanOrEqual(2);
+      for (let i = 1; i < all.length; i++) {
+        expect(all[i]!.cm, id).toBeGreaterThan(all[i - 1]!.cm);
+        expect(all[i]!.hard, id).toBeLessThan(all[i - 1]!.hard);
+      }
+      for (const s of all) {
+        expect(s.share, id).toBeGreaterThan(0);
+        expect(s.share, id).toBeLessThanOrEqual(1);
+        expect(s.note.length + s.eats.length + s.danger.length, id).toBeGreaterThan(30);
+      }
+    }
+  });
+  it("the pike has all six starts; a roach folds its big ones into one full-grown start", async () => {
+    const { stagesFor, stageFor } = await import("../src/ui/stageFacts");
+    expect(stagesFor("pike").map((s) => s.name)).toEqual(["Larva", "Young", "Jack", "Hunter", "Predator", "Giant"]);
+    expect(stagesFor("pike")[1]!.danger).toBe("Pike over 35 cm can swallow you.");
+    const roach = stagesFor("roach");
+    expect(roach.at(-1)!.name).toBe("Full grown");
+    expect(roach.at(-1)!.cm).toBeCloseTo(35 * 0.85);
+    // a stage the roach folded away means its largest start
+    expect(stageFor("roach", "74").value).toBe(roach.at(-1)!.value);
+    expect(stagesFor("wels")[2]!.danger).toBe("Nothing in the water hunts you.");
+  });
+});
